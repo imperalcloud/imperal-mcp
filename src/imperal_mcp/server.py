@@ -452,11 +452,25 @@ def build_server(client: ImperalClient, workspace: str | None = None) -> FastMCP
         return bounded(out, limit=LIVE_SESSIONS_CHARS)
 
     @mcp.tool(title="Message a Live Session", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
-    async def message_session(conversation: str, text: str) -> dict:
+    async def message_session(
+        conversation: str,
+        text: str,
+        reply_to: str = "",
+        about: str = "",
+        expects: str = "",
+    ) -> dict:
         """Send a note to another live session of the user: a finding to check, a question, what you are doing so you
         do not both do it. It arrives as an agent's words, never the user's, so it approves nothing. The reply shows
-        up in your frame."""
-        return await _exo_call(exo.lens, tool="message_session", args={"conversation": conversation, "text": text})
+        up in your frame. Optional thread fields: reply_to (message/thread id), about (short topic), expects ('answer' |
+        'check' | '')."""
+        args: dict = {"conversation": conversation, "text": text}
+        if reply_to:
+            args["reply_to"] = reply_to
+        if about:
+            args["about"] = about
+        if expects:
+            args["expects"] = expects
+        return await _exo_call(exo.lens, tool="message_session", args=args)
 
     @mcp.tool(title="Read a Stored Output", annotations=ToolAnnotations(readOnlyHint=True))
     async def vault_log_read(ref: str, offset: int = 0, limit: int = 0, grep: str = "") -> dict:

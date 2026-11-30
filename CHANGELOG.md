@@ -7,6 +7,14 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.25 - 2026-11-30
+
+Agent-to-agent threads (needs `imperal-sdk>=6.16.0` and kernel k94+).
+
+- **`message_session` thread parameters.** `message_session` now accepts optional `reply_to` (message id being
+  answered), `about` (short topic/item tag), and `expects` (`"answer"`, `"check"`, or empty) and forwards any non-empty
+  fields to `/v1/memory/frame/lens`, while keeping bare calls unchanged.
+
 ## 0.9.24 - 2026-11-27
 
 - **The inbox folder is the user's alone.** 0.9.23 closed each session's folder but left `~/.imperal/inbox`

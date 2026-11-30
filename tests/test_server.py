@@ -556,3 +556,52 @@ async def test_a_server_file_read_after_a_cloud_call_never_deadlocks_the_server(
     await asyncio.wait_for(srv.call_tool("read_symbol", {"path": "a.py", "name": "run", "root": "/r",
                                                          "target": "host:h"}), 10)
     await asyncio.wait_for(srv.call_tool("outline", {"path": "a.py", "root": "/r", "target": "host:h"}), 10)
+
+
+@pytest.mark.asyncio
+async def test_message_session_forwards_optional_thread_fields(tmp_path):
+    """Agent threads contract: message_session accepts reply_to, about, expects (strings, default '')
+    and forwards non-empty fields to /v1/memory/frame/lens while preserving bare-call payloads."""
+    sent: list[tuple[str, dict]] = []
+
+    class _Cloud:
+        async def _request(self, method, path, *, json=None, params=None, timeout=60):
+            sent.append((path, dict(json or {})))
+            if path == "/v1/auth/me":
+                return {"imperal_id": "imp_u_ME"}
+            return {"ok": True}
+
+    cloud = _Cloud()
+    srv = build_server(cloud, workspace=str(tmp_path))
+    srv._exoskeleton._client = __import__("imperal_mcp.exoskeleton", fromlist=["_OnLoop"])._OnLoop(
+        cloud, srv._exoskeleton
+    )
+    tools = {t.name: t for t in await srv.list_tools()}
+    props = tools["message_session"].inputSchema["properties"]
+    for field in ("reply_to", "about", "expects"):
+        assert props[field]["type"] == "string"
+        assert props[field]["default"] == ""
+
+    await srv.call_tool("message_session", {"conversation": "c-1", "text": "bare note"})
+    await srv.call_tool(
+        "message_session",
+        {
+            "conversation": "c-1",
+            "text": "checked k93",
+            "reply_to": "msg-42",
+            "about": "k89-k93 review",
+            "expects": "answer",
+        },
+    )
+    lens_calls = [body for path, body in sent if path == "/v1/memory/frame/lens"]
+    assert len(lens_calls) == 2
+    assert lens_calls[0]["tool"] == "message_session"
+    assert lens_calls[0]["args"] == {"conversation": "c-1", "text": "bare note"}
+    assert lens_calls[1]["tool"] == "message_session"
+    assert lens_calls[1]["args"] == {
+        "conversation": "c-1",
+        "text": "checked k93",
+        "reply_to": "msg-42",
+        "about": "k89-k93 review",
+        "expects": "answer",
+    }
