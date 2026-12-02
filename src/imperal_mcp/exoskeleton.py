@@ -1219,6 +1219,9 @@ class ExoskeletonRuntime:
         self._host_syncs: dict[str, threading.Thread] = {}
         self._host_heads: dict[str, tuple[float, dict]] = {}     # memo -> (when asked, remote_head's answer)
         self._sync_errors: dict[str, str] = {}                    # memo -> why its last sync failed
+        self._sync_failed_sig: dict[str, tuple[str, str]] = {}    # memo -> (server_head, copy_commit) of last failure
+        self._sync_excluded: dict[str, list[str]] = {}            # memo -> non-indexable code/config paths skipped
+        self._sync_partial: dict[str, str] = {}                   # memo -> partial_reason from last sync
         # per call (each tool runs on its own worker thread, parallel calls at once): how fresh the copy of the
         # repo asked about is, and why an answer is missing -- never another call's (MCP audit 2026-10-25: a local
         # impact_of_change carried whm-jump's freshness)
@@ -1883,11 +1886,28 @@ class ExoskeletonRuntime:
             return ""
         behind = bool(live) and (not mapped or not (live.startswith(mapped) or mapped.startswith(live)))
         if not known or behind:
-            self._sync_host_now(memo, alias, root)
-            row = self._catalog_row(alias, root, strict=True)
-            known = self._repo_keys.get(memo, "") or str(row.get("repo_key") or "")
-            mapped = str(row.get("git_ref") or mapped)
-            self._fresh["copy_commit"] = mapped[:12]
+            sig = (live, mapped)
+            last_err = self._sync_errors.get(memo, "")
+            same_fail = self._sync_failed_sig.get(memo) == sig and bool(last_err)
+            permanent_reject = "not indexable" in last_err.lower() or "422" in last_err
+            in_cooldown = (time.monotonic() - self._synced_at.get(memo, 0.0)) < _HOST_SYNC_REUSE_S
+            if not (same_fail and (permanent_reject or in_cooldown)):
+                self._sync_host_now(memo, alias, root)
+                row = self._catalog_row(alias, root, strict=True)
+                known = self._repo_keys.get(memo, "") or str(row.get("repo_key") or "")
+                mapped = str(row.get("git_ref") or mapped)
+                self._fresh["copy_commit"] = mapped[:12]
+                still_behind = bool(live) and (not mapped or not (live.startswith(mapped) or mapped.startswith(live)))
+                if not known or still_behind or memo in self._sync_errors:
+                    self._sync_failed_sig[memo] = sig
+                else:
+                    self._sync_failed_sig.pop(memo, None)
+            excluded = self._sync_excluded.get(memo)
+            if excluded:
+                self._fresh["excluded_files"] = list(excluded)
+            partial_note = self._sync_partial.get(memo) or str(row.get("partial_reason") or "")
+            if partial_note:
+                self._fresh["partial_reason"] = partial_note
             if not known:
                 self._last_miss = self._sync_errors.get(memo) or f"{root} on {alias} could not be synced"
                 return ""
@@ -1895,6 +1915,12 @@ class ExoskeletonRuntime:
                 self._fresh["stale"] = (f"the copy is at {mapped[:12]}, the server at {live[:12]}: "
                                         + (self._sync_errors.get(memo) or "the sync did not reach it"))
             return known
+        excluded = self._sync_excluded.get(memo)
+        if excluded:
+            self._fresh["excluded_files"] = list(excluded)
+        partial_note = self._sync_partial.get(memo) or str(row.get("partial_reason") or "")
+        if partial_note:
+            self._fresh["partial_reason"] = partial_note
         if head.get("why"):
             self._fresh["stale"] = f"the server could not be asked for its HEAD ({head['why']}): the copy may be old"
         if time.monotonic() - self._synced_at.get(memo, 0.0) >= _HOST_SYNC_REUSE_S:
@@ -1917,15 +1943,33 @@ class ExoskeletonRuntime:
             out = _off_thread(lambda: asyncio.run(wt.remote_sync(client, alias, root, []))) or {}
         except Exception as exc:
             # kept, never swallowed: the next answer names it (live 2026-10-25: a refresh failed for an hour unseen)
-            self._sync_errors[memo] = f"the sync failed: {type(exc).__name__}: {str(exc)[:200]}"
+            resp = getattr(exc, "response", None)
+            body = ""
+            if resp is not None:
+                try:
+                    body = str(getattr(resp, "text", "") or "")
+                except Exception:
+                    body = ""
+            detail = f"{exc} {body}".strip() if body and body not in str(exc) else str(exc)
+            self._sync_errors[memo] = f"the sync failed: {type(exc).__name__}: {detail[:300]}"
             self._synced_at[memo] = time.monotonic()
             return
         key = str(out.get("repo_key") or "")
+        excl = [str(p) for p in (out.get("excluded") or []) if p]
+        part = str(out.get("partial_reason") or "").strip()
+        if excl:
+            self._sync_excluded[memo] = excl
+        elif key:
+            self._sync_excluded.pop(memo, None)
+        if part:
+            self._sync_partial[memo] = part
+        elif key:
+            self._sync_partial.pop(memo, None)
         if key:
             self._repo_keys[memo] = key
             self._sync_errors.pop(memo, None)
         else:
-            self._sync_errors[memo] = str(out.get("partial_reason") or out.get("content") or "the sync gave no repo")
+            self._sync_errors[memo] = part or str(out.get("content") or "the sync gave no repo")
         self._synced_at[memo] = time.monotonic()      # a failed refresh waits a window too: never a sync per question
 
     def _repo_key(self, root: str | None, target: str | None) -> str:

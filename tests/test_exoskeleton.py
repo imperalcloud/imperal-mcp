@@ -977,6 +977,61 @@ def test_a_sync_that_never_ends_is_bounded(tmp_path: Path, monkeypatch):
     gate.set()
 
 
+def test_repeated_422_not_indexable_does_not_loop_sync_for_same_commit(tmp_path: Path, monkeypatch):
+    import webbee.tools as wt
+    cat = {"repos": [{"repo_key": "rk", "root_path": "/r", "machine_label": "h", "git_ref": "aaaaaaa1"}]}
+    cloud = _Cloud({"/v1/memory/code/repos": cat})
+    calls = []
+
+    class _Err422(RuntimeError):
+        def __init__(self):
+            super().__init__("422 Unprocessable Entity")
+            self.response = type("R", (), {"text": '{"detail":"path imperal_kernel/llm/secrets.py is not indexable"}'})()
+
+    async def sync(client, host, root, paths):
+        calls.append(host)
+        raise _Err422()
+
+    monkeypatch.setattr(wt, "remote_sync", sync)
+    monkeypatch.setattr(wt, "remote_head", _head("bbbbbbb2"))
+    exo = ExoskeletonRuntime(workspace=str(tmp_path), client=cloud)
+    assert exo._repo_key("/r", "host:h") == "rk"
+    assert len(calls) == 1
+    assert "not indexable" in exo._fresh["stale"]
+    # Second call on the same (server_head, copy_commit) must NOT trigger another 422 sync
+    assert exo._repo_key("/r", "host:h") == "rk"
+    assert len(calls) == 1
+    assert "not indexable" in exo._fresh["stale"]
+    # Once the server advances to a new commit, sync is attempted again
+    exo._host_heads.clear()
+    monkeypatch.setattr(wt, "remote_head", _head("ccccccc3"))
+    assert exo._repo_key("/r", "host:h") == "rk"
+    assert len(calls) == 2
+
+
+def test_excluded_files_and_partial_reason_surface_in_freshness(tmp_path: Path, monkeypatch):
+    import webbee.tools as wt
+    cat = {"repos": [{"repo_key": "rk", "root_path": "/r", "machine_label": "h", "git_ref": "aaaaaaa1"}]}
+    cloud = _Cloud({"/v1/memory/code/repos": cat})
+
+    async def sync(client, host, root, paths):
+        cat["repos"][0]["git_ref"] = "bbbbbbb2"
+        return {
+            "repo_key": "rk",
+            "excluded": ["imperal_kernel/llm/secrets.py"],
+            "partial_reason": "excluded non-indexable: imperal_kernel/llm/secrets.py",
+        }
+
+    monkeypatch.setattr(wt, "remote_sync", sync)
+    monkeypatch.setattr(wt, "remote_head", _head("bbbbbbb2"))
+    exo = ExoskeletonRuntime(workspace=str(tmp_path), client=cloud)
+    assert exo._repo_key("/r", "host:h") == "rk"
+    meta = exo._vault_meta({"repo_key": "rk"})
+    assert meta["freshness"]["excluded_files"] == ["imperal_kernel/llm/secrets.py"]
+    assert "secrets.py" in meta["freshness"]["partial_reason"]
+    assert "stale" not in meta["freshness"]
+
+
 def test_a_regex_looking_exact_search_without_hits_says_so(tmp_path: Path):
     (tmp_path / ".git").mkdir()
     (tmp_path / "a.py").write_text("def alpha():\n    pass\ndef beta():\n    pass\n")
