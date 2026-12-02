@@ -7,6 +7,12 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.26 - 2026-12-02
+
+Remote code-map sync without `422 not indexable` loops (needs `imperal-sdk>=6.17.1`).
+
+- **No more sync loops on non-indexable paths.** Server-side sync now filters non-indexable paths (such as secret-named files) before upload using the same `indexable` rule as the vault, recovers cleanly if the vault rejects a path with `422 not indexable` instead of retrying the same batch forever, and surfaces excluded paths in tool responses (`orient`, `repo_profile`, `search_code`, `graph_slice`, `impact_of_change`, `contract_slice`, `grep_code`).
+
 ## 0.9.25 - 2026-11-30
 
 Agent-to-agent threads (needs `imperal-sdk>=6.16.0` and kernel k94+).
