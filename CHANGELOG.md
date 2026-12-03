@@ -7,6 +7,15 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.27 - 2026-12-03
+
+Every call reaches the kernel once, in the order it was made (needs kernel k136 and the gateway of the same day).
+
+- **Oldest first.** A turn whose calls do not fit one request sends the oldest first; the newer ones wait behind them. Before, the newest went first and the older ones after them - a file written and then appended to reached the kernel appended first, and the kernel said the file was replaced.
+- **Each call numbered.** Every call in the spool carries its own number (`seq`); the kernel accounts the calls in that order whatever request carries them.
+- **Nothing dropped silently.** A long turn's calls go ahead of the frame as free records, in order. When the spool must let calls go (nothing could be sent for long), one line in their place says how many and which numbers. The older words of the session (requests, answers) go first as well.
+- **A resent frame is accounted once.** The frame carries its outbox id (`client_event_id`), as a record does: a frame resent after a lost answer is framed again, its calls are not accounted twice.
+
 ## 0.9.26 - 2026-12-02
 
 Remote code-map sync without `422 not indexable` loops (needs `imperal-sdk>=6.17.1`).

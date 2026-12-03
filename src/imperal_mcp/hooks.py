@@ -92,6 +92,28 @@ def _locked(path: str):
         yield
 
 
+LOST_TOOL = "calls_not_kept"      # the spool's own line in place of calls it could not keep
+
+
+def kept_items(items: list) -> list:
+    """The spool's calls within ``SPOOL_ITEMS_MAX``: when it must let older ones go (nothing could be sent for long),
+    ONE line in their place says how many and which numbers -- the kernel is told, never left to think none were
+    made (kernel k136; before, they went with no word)."""
+    items = [it for it in items or [] if isinstance(it, dict)]
+    if len(items) <= SPOOL_ITEMS_MAX:
+        return items
+    gone, keep = items[:len(items) - SPOOL_ITEMS_MAX + 1], items[len(items) - SPOOL_ITEMS_MAX + 1:]
+    lost = sum(int((g.get("args") or {}).get("count") or 1) if g.get("tool") == LOST_TOOL else 1 for g in gone)
+    nums = [g.get("seq") for g in gone if isinstance(g.get("seq"), int)]
+    span = f" (numbers {min(nums)}-{max(nums)})" if nums else ""
+    line = {"tool": LOST_TOOL, "args": {"count": lost}, "ok": False,
+            "text": f"{lost} earlier call(s){span} were not kept by imperal-mcp: its spool was full while nothing "
+                    "could be sent -- what they did is not known to the kernel"}
+    if nums:
+        line["seq"] = min(nums)
+    return [line] + keep
+
+
 class Spool:
     """A shell session's pending exchange items and memory, and its shared state (step, goal, plan, repo key) --
     read and written by the hooks and by the MCP server alike."""
@@ -99,13 +121,31 @@ class Spool:
     def __init__(self, session: str):
         self.base = os.path.join(spool_dir(), _safe(session))
 
-    def _append(self, kind: str, obj: dict) -> None:
+    def _append(self, kind: str, objs: list) -> None:
         with _locked(self.base):
+            if kind == "item":
+                # each call its own number, in the order the shell made it (kernel k136: the kernel accounts the calls
+                # in this order, whatever request carries them -- live 2026-12-03, a file created and then appended
+                # to reached the kernel appended first and was called "replaced, what it held is gone")
+                first = self._next_seq(len(objs))
+                objs = [dict(o, seq=first + n) for n, o in enumerate(objs)]
             with _private(self.base + ".jsonl") as f:
-                f.write(json.dumps({"k": kind, "v": obj}, ensure_ascii=False) + "\n")
+                for obj in objs:
+                    f.write(json.dumps({"k": kind, "v": obj}, ensure_ascii=False) + "\n")
             if os.path.getsize(self.base + ".jsonl") > 4 * REQUEST_CHARS:     # nothing can be sent: keep a tail
                 items, memory = self._read()
                 self._write(items, memory, "")
+
+    def _next_seq(self, n: int) -> int:
+        """The number of the first of ``n`` new calls; the caller holds the spool's lock (``_locked`` is not
+        re-entrant: ``update`` would wait for itself)."""
+        st = self.state()
+        first = int(st.get("next_seq") or 1)
+        tmp = self.base + ".state.tmp"
+        with _private(tmp, "w") as f:
+            json.dump({**st, "next_seq": first + int(n)}, f)
+        os.replace(tmp, self.base + ".state.json")
+        return first
 
     def _read(self) -> tuple[list, list]:
         items, memory = [], []
@@ -124,25 +164,32 @@ class Spool:
 
     def _write(self, items: list, memory: list, newer: str) -> None:
         with _private(self.base + ".jsonl", "w") as f:
-            for it in items[-SPOOL_ITEMS_MAX:]:
+            for it in kept_items(items):
                 f.write(json.dumps({"k": "item", "v": it}, ensure_ascii=False) + "\n")
             for m in memory[-SPOOL_MEMORY_MAX:]:
                 f.write(json.dumps({"k": "memory", "v": m}, ensure_ascii=False) + "\n")
             f.write(newer)
 
     def add_items(self, items: list) -> None:
-        for it in items:
-            self._append("item", it)
+        items = [it for it in items or [] if isinstance(it, dict)]
+        if items:
+            self._append("item", items)
 
     def add_memory(self, entry: dict) -> None:
-        self._append("memory", entry)
+        self._append("memory", [entry])
 
     def drain(self) -> tuple[list, list]:
+        """Everything the spool holds, oldest first (what one request cannot carry goes back: ``_send``)."""
         with _locked(self.base):
             items, memory = self._read()
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self.base + ".jsonl")
-        return items[-SPOOL_ITEMS_MAX:], memory[-SPOOL_MEMORY_MAX:]
+        return kept_items(items), memory
+
+    def peek(self) -> tuple[list, list]:
+        """What the spool holds, left in it."""
+        with _locked(self.base):
+            return self._read()
 
     def restore(self, items: list, memory: list) -> None:
         """What a failed send drained goes back (in front of anything newer)."""
@@ -598,15 +645,38 @@ def _flush_agents(shell_session: str, me: str, gateway) -> None:
 
 
 def _bounded_items(items: list) -> list:
-    """The newest items that fit one request (count and characters)."""
+    """The OLDEST items that fit one request (count and characters): the calls leave in the order they were made and
+    the newer ones wait behind them (kernel k136; before, the newest went first and the older ones after them --
+    live 2026-12-03, a file written and then appended to reached the kernel appended first)."""
     out, size = [], 0
-    for it in reversed(items[-EXCHANGE_MAX:]):
+    for it in items[:EXCHANGE_MAX]:
         n = len(json.dumps(it, ensure_ascii=False, default=str))
         if out and size + n > REQUEST_CHARS:
             break
         out.append(it)
         size += n
-    return list(reversed(out))
+    return out
+
+
+def _backlog(spool: "Spool") -> bool:
+    """The spool holds more than one request carries."""
+    items, memory = spool.peek()
+    return len(_bounded_items(items)) < len(items) or len(memory) > MEMORY_MAX
+
+
+FLUSH_BATCHES = 8      # requests sent ahead of one frame or one turn's end: a long turn's calls, every one, in order
+
+
+def _flush(spool: "Spool", record: Callable[[list, list, str], Any]) -> None:
+    """Everything older than what the next request carries goes first, as free records, in order: a held batch whose
+    answer was lost, then the oldest calls past one request. Never raises: what is not sent stays in the spool."""
+    for _ in range(FLUSH_BATCHES):
+        if not (spool.inflight() or _backlog(spool)):
+            return
+        try:
+            _send(spool, record)
+        except Exception:
+            return
 
 
 def _send(spool: Spool, send: Callable[[list, list, str], Any]) -> Any:
@@ -618,9 +688,10 @@ def _send(spool: Spool, send: Callable[[list, list, str], Any]) -> Any:
         items, memory, cid = list(held.get("items") or []), list(held.get("memory") or []), str(held["id"])
     else:
         everything, all_memory = spool.drain()
-        items, memory, cid = _bounded_items(everything), all_memory[-MEMORY_MAX:], uuid.uuid4().hex[:24]
-        if len(items) < len(everything):      # the older calls past one request's size go with the next one
-            spool.restore(everything[:len(everything) - len(items)], [])
+        items, memory, cid = _bounded_items(everything), all_memory[:MEMORY_MAX], uuid.uuid4().hex[:24]
+        if len(items) < len(everything) or len(memory) < len(all_memory):
+            # the newer calls and words past one request's size go with the next one, in front of anything newer
+            spool.restore(everything[len(items):], all_memory[len(memory):])
         spool.hold({"id": cid, "items": items, "memory": memory})
     try:
         got = send(items, memory, cid)
@@ -892,14 +963,22 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
                     # the key of the folder the shell is in NOW (live 2026-11-13: the key an old `frame` call saved
                     # overrode the path, and the focus sat on a 14-day-old copy of the repository)
                     "repo_key": repo_key_at(where), "cwd": where, "repo_root": where,
-                    "session_repo": repo, "budget": HOOK_FRAME_CHARS}   # the kernel composes it to fit, far blocks first
+                    "session_repo": repo, "budget": HOOK_FRAME_CHARS,   # the kernel composes it to fit, far blocks first
+                    # the outbox's id of this step, as a record carries it: a frame resent after a lost answer is
+                    # accounted by the kernel once (kernel k136; before, a resent frame was accounted again)
+                    "client_event_id": cid}
             got = gateway.frame(body) or {}
             if got.get("refused"):         # not charged: the step is still written (free) and keeps its number (I3)
                 # its memory was committed before the charge (kernel I4): the record writes the calls, never the memory
                 # twice (review: the request landed in the thread twice)
                 gateway.record({k: body[k] for k in ("session_id", "exchange", "repo_key", "session_repo")}
-                               | {"step": step - 1, "memory": []})
+                               | {"step": step - 1, "memory": [], "client_event_id": f"{cid}.rec"})
             return got
+        # what is older than one request goes first, as free records, in the order it happened (kernel k136)
+        _flush(spool, lambda items, memory, cid: gateway.record({
+            "session_id": sess, "step": step - 1, "client_event_id": cid, "goal": str(st.get("goal") or "")[:4000],
+            "items": list(st.get("items") or [])[:50], "exchange": items, "memory": memory,
+            "repo_key": str(st.get("repo_key") or ""), "session_repo": repo}))
         ans = _send(spool, _frame) or {}
         if ans.get("refused"):
             return context_output(payload, str(ans.get("content") or "the frame was not charged"))
@@ -927,13 +1006,13 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         st = spool.state()
         # the turn's record carries the plan as it stands: the kernel accounts it with the calls that prove it (a
         # status changed by task() since the frame, a blocked item's reason) -- before, only the next frame did
-        _send(spool, lambda items, memory, cid: gateway.record({"session_id": sess, "step": int(st.get("step") or 0),
-                                                                "client_event_id": cid,
-                                                           "goal": str(st.get("goal") or "")[:4000],
-                                                           "items": list(st.get("items") or [])[:50],
-                                                           "exchange": items, "memory": memory,
-                                                           "repo_key": str(st.get("repo_key") or ""),
-                                                           "session_repo": repo}))
+        def _record(items, memory, cid):
+            return gateway.record({"session_id": sess, "step": int(st.get("step") or 0), "client_event_id": cid,
+                                   "goal": str(st.get("goal") or "")[:4000], "items": list(st.get("items") or [])[:50],
+                                   "exchange": items, "memory": memory, "repo_key": str(st.get("repo_key") or ""),
+                                   "session_repo": repo})
+        _flush(spool, _record)          # a long turn: every call of it, oldest first (kernel k136)
+        _send(spool, _record)
         _flush_agents(shell_session, str(spool.state().get("me") or ""), gateway)
         sent_text = _clean(final)[:20000]
         got = gateway.final({"session_id": sess, "final_text": sent_text, "step": int(st.get("step") or 0),

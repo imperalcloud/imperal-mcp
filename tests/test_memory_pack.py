@@ -134,7 +134,9 @@ def test_what_does_not_fit_one_request_waits_for_the_next(spool):
     H._send(sp, lambda items, memory, cid: sent.append(items))
     left, _mem = sp.drain()
     assert 0 < len(sent[0]) < 40 and len(sent[0]) + len(left) == 40
-    assert [i["n"] for i in left] == list(range(40 - len(sent[0])))           # the older ones, in order
+    # kernel k136: the OLDEST leave first and the newer ones wait, in order (before: the newest first)
+    assert [i["n"] for i in sent[0]] == list(range(len(sent[0])))
+    assert [i["n"] for i in left] == list(range(len(sent[0]), 40))
 
 
 def test_a_final_names_its_step(spool, tmp_path, monkeypatch):

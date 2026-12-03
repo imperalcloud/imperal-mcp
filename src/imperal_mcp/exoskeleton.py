@@ -791,6 +791,7 @@ Pricing: a `frame` costs credits; every other tool is free.
 
 
 _EXCHANGE_MAX = 60     # the gateway's bound on one frame's exchange
+_MEMORY_MAX = 20       # the gateway's bound on one step's memory (FrameIn.memory): the oldest go first, the rest wait
 # a group repeated around a repeated piece -- (a+)+, (a*)*, (x|xy)+ -- backtracks without end (the vault refuses it too)
 _TOGETHER_SHOWN = 8         # files that changed together with a symbol, named under impact_of_change (not its users)
 _HOST_SYNC_REUSE_S = 60.0   # a remote repo is listed over SFTP at most once a minute (only changed files are read)
@@ -1234,8 +1235,8 @@ class ExoskeletonRuntime:
         With the shell's hooks on, the hook records it (with its whole answer) -- never twice."""
         if self._shell_session(self.resolve_workspace(None)):
             return
-        self._exchange.append(exchange_item(tool, args, ok, text))
-        del self._exchange[:-_EXCHANGE_MAX]
+        from .hooks import kept_items
+        self._exchange = kept_items(self._exchange + [exchange_item(tool, args, ok, text)])   # a loss is named (k136)
 
     def task(self, goal: str, items: list | None = None, root: str | None = None) -> dict[str, Any]:
         """The agent declares what it was asked and its plan (as Webbee's todo_write); the workspace's state now is
@@ -1263,22 +1264,28 @@ class ExoskeletonRuntime:
         hooked, memory = spool.drain() if spool is not None else ([], [])
         own, self._exchange = self._exchange, []
         allq = hooked + own
-        pending = _bounded_items(allq)
-        late = allq[:len(allq) - len(pending)]
+        pending = _bounded_items(allq)               # the OLDEST that fit one request (kernel k136)
+        sent_memory = memory[:_MEMORY_MAX]
         try:
             step = int(spool.state().get("step") or 0) if spool is not None else self._frame_step
             self._vault("POST", "/v1/memory/frame/record", body={
                 "session_id": self._session(ws), "step": step, **self._declared(ws),
-                "exchange": pending, "memory": memory[-20:], "session_repo": self._session_repo(ws)})
+                "exchange": pending, "memory": sent_memory, "session_repo": self._session_repo(ws)})
         except Exception:
-            late, ok = allq, False               # nothing is lost: the next frame or the shell's hook sends it
+            pending, sent_memory, ok = [], [], False     # nothing is lost: the next frame or the shell's hook sends it
         else:
-            memory, ok = [], True
-        # ``late`` is the head of hooked + own: its shell part goes back to the spool, its own part to this runtime
-        if spool is not None and (late[:len(hooked)] or memory):
-            spool.restore(late[:len(hooked)], memory)
-        self._exchange = (late[len(hooked):] + self._exchange)[-_EXCHANGE_MAX:]
+            ok = True
+        self._put_back(spool, hooked, allq[len(pending):], memory[len(sent_memory):])
         return ok
+
+    def _put_back(self, spool, hooked: list, late: list, memory: list) -> None:
+        """What one request did not carry goes back in order, in front of anything newer: the shell's calls to its
+        spool, this runtime's own to its exchange (``late`` is the TAIL of hooked + own -- kernel k136)."""
+        shell_late = [it for it in late if any(it is h for h in hooked)]
+        own_late = [it for it in late if not any(it is h for h in hooked)]
+        if spool is not None and (shell_late or memory):
+            spool.restore(shell_late, memory)
+        self._exchange = own_late + self._exchange
 
     def _baseline(self, root: str | None) -> None:
         ws, sg = self._get_shadow(root)
@@ -1361,26 +1368,19 @@ class ExoskeletonRuntime:
         hooked, memory = spool.drain() if spool is not None else ([], [])
         own, self._exchange = self._exchange, []
         allq = hooked + own
-        pending = _bounded_items(allq)
-        late = allq[:len(allq) - len(pending)]
+        pending = _bounded_items(allq)               # the OLDEST that fit one request (kernel k136)
         if not (pending or memory):
             return
+        sent_memory = memory[:_MEMORY_MAX]
         st = spool.state() if spool is not None else {}
         body = {"session_id": self._session(ws), "step": int(st.get("step") or self._frame_step), "exchange": pending,
-                "memory": memory[-20:], "repo_key": str(st.get("repo_key") or ""),
+                "memory": sent_memory, "repo_key": str(st.get("repo_key") or ""),
                 "session_repo": self._session_repo(ws)}
         try:
             self._vault("POST", "/v1/memory/frame/record", body=body)
         except Exception:
-            if spool is not None:
-                spool.restore(hooked, memory)
-            self._exchange = (own + self._exchange)[-_EXCHANGE_MAX:]
-            return
-        if late:
-            if spool is not None:
-                spool.restore(late, [])
-            else:
-                self._exchange = (late + self._exchange)[-_EXCHANGE_MAX:]
+            pending, sent_memory = [], []
+        self._put_back(spool, hooked, allq[len(pending):], memory[len(sent_memory):])
 
     def lens(self, tool: str, args: dict | None = None, root: str | None = None) -> dict[str, Any]:
         """A pointer the frame gave (state_lens / recall / vault_log_read) or a search of past conversations
@@ -1414,8 +1414,8 @@ class ExoskeletonRuntime:
         own = self._exchange + changed
         from .hooks import _bounded_items
         allq = hooked + own
-        pending = _bounded_items(allq)             # one request's count AND size (review: 60 x 20K is past 2 MB)
-        late = allq[:len(allq) - len(pending)]       # the older ones wait for the next frame, never lost
+        pending = _bounded_items(allq)    # the OLDEST that fit one request's count AND size (kernel k136)
+        sent_memory = memory[:_MEMORY_MAX]
         self._exchange = []
         try:
             if self._client is None:
@@ -1427,21 +1427,15 @@ class ExoskeletonRuntime:
                 repo_key = ""                   # the frame still comes; its code map says it is not synced
             body = {"session_id": session, "step": step, **self._declared(ws),
                     "exchange": pending, "cwd": where, "repo_root": where,
-                    "repo_key": repo_key or "", "memory": memory[-20:], "session_repo": self._session_repo(ws)}
+                    "repo_key": repo_key or "", "memory": sent_memory, "session_repo": self._session_repo(ws)}
             ans = self._vault("POST", "/v1/memory/frame", body=body) or {}
         except Exception as exc:
-            self._exchange = (own + self._exchange)[-_EXCHANGE_MAX:]     # nothing is lost: the next frame sends it
-            if spool is not None and (hooked or memory):
-                spool.restore(hooked, memory)              # the shell's part waits in its spool (a hook may send it)
+            self._put_back(spool, hooked, allq, memory)    # nothing is lost: the next frame sends it, in order
             if getattr(exc, "status_code", None) == 402:    # the frame is paid and was not charged: the kernel's reason
                 return {"ok": False, "content": _detail_of(str(exc))}
             return {"ok": False, "content": f"frame unavailable: {type(exc).__name__}: {str(exc)[:200]}"}
         self._frame_step = step
-        if late:
-            if spool is not None:
-                spool.restore(late, [])
-            else:
-                self._exchange = (late + self._exchange)[-_EXCHANGE_MAX:]
+        self._put_back(spool, hooked, allq[len(pending):], memory[len(sent_memory):])
         if spool is not None:
             spool.update(step=step, repo_key=repo_key or "")
         return {"ok": True, "frame": str(ans.get("frame") or ""), "tool_groups": list(ans.get("tool_groups") or []),
