@@ -1,4 +1,12 @@
-# imperal-mcp - The Exoskeleton for Your AI Coding Agent 🐝
+<div align="center">
+
+# 🐝 imperal-mcp - The Exoskeleton for Your AI Coding Agent
+
+### Part of Imperal - The Ecosystem for AI, Agents, and People
+
+**Memory across sessions, a live code map, undo for every change and a fact check, for the coding agent you already use.**
+
+</div>
 
 <!-- mcp-name: io.github.imperalcloud/imperal-mcp -->
 
@@ -9,6 +17,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Protocol: ICNLI](https://img.shields.io/badge/ICNLI-CC%20BY--SA%204.0-ff6b00)](https://icnli.org)
 [![Protocol: MCP](https://img.shields.io/badge/MCP-Stdio%20Server-10a37f)](https://modelcontextprotocol.io)
+[![Imperal Ecosystem](https://img.shields.io/badge/Imperal-Ecosystem-FFB800)](https://imperal.io)
 
 **Stop babysitting your AI.** Put it in an exoskeleton: it remembers everything, sees your whole codebase, can undo any
 change and can't fake a result - or invent one past you. Fewer wasted tokens, fewer broken builds. Works with **Claude Code, Cursor, OpenAI Codex, Gemini CLI,
@@ -112,8 +121,8 @@ conclusion from true facts. What it can no longer do is pass off what it never s
 HTTP gave every computer one way to talk to every other. **ICNLI gives people and AI agents - and agents among
 themselves - one way to work together that can be proven**: whatever the model, whatever the tool.
 
-**[ICNLI](https://icnli.org)** (Infrastructure Contextual Natural Language Interface) is the open protocol at the
-heart of the exoskeleton - and the reason it can promise honesty, not just speed.
+**[ICNLI](https://icnli.org)** (Infrastructure Contextual Natural Language Interface) is the open protocol of the
+Imperal ecosystem and the heart of the exoskeleton - and the reason it can promise honesty, not just speed.
 
 Under ICNLI, an agent's work is a **state the kernel can prove**, not a story the model tells:
 
@@ -121,8 +130,6 @@ Under ICNLI, an agent's work is a **state the kernel can prove**, not a story th
   model's words.
 - **Proven vs. claimed.** The step frame shows what is proven and what is only claimed; a plan item is done only when
   its proof (a diff, a check that exited 0, a finding with sources) was seen.
-- **Decisions from facts.** Progress, loops and stalls are computed from what the steps returned, and stated to the
-  agent in plain words.
 - **One state, every surface.** The same session state serves the terminal, the IDE, the web panel and Telegram.
 
 MCP is how your agent talks to the exoskeleton. **ICNLI is how the exoskeleton thinks.** The specification is open
@@ -352,8 +359,7 @@ a single byte leaves your machine.
   Vault at start, bound to that one machine.
 - **Distributed infrastructure.** Isolated environments across independent data centers and providers - no single
   provider holds the whole platform.
-- **Durable by design.** Every agent turn runs as a durable workflow: a restart or an outage costs time, never your
-  work.
+- **Durable by design.** A restart or an outage costs time, never your work.
 - **Encrypted in transit.** Everything between your machine and the platform goes over HTTPS; you sign in with OAuth
   2.0 device code + PKCE, and no password ever passes through `imperal-mcp`.
 
@@ -406,6 +412,24 @@ holds it to its plan and checks every claim against what really happened - under
 **Can I remove it?**
 `imperal-mcp setup --remove` takes away exactly what setup added. `imperal-mcp logout` revokes the sign-in and deletes
 the local credentials.
+
+---
+
+## 🌐 The Imperal Ecosystem
+
+Imperal is one ecosystem that unites AI, agents, and people. imperal-mcp brings it into the coding shell you
+already use.
+
+| Part | What it is | License |
+| :--- | :--- | :--- |
+| [Imperal Cloud](https://imperal.io) | The platform: accounts, memory, apps and the marketplace | Service |
+| [imperal-panel](https://github.com/imperalcloud/imperal-panel) | The open web workspace for people and agents | AGPL-3.0 |
+| [Webbee Code](https://github.com/imperalcloud/webbee-code) | The open-source terminal coding agent | GPL-3.0-or-later |
+| **[imperal-mcp](https://github.com/imperalcloud/imperal-mcp)** 📍 you are here | Memory, a code map, undo and a fact check for Claude Code, Cursor, Codex, Gemini CLI and other MCP clients | GPL-3.0-only |
+| [imperal-sdk](https://github.com/imperalcloud/imperal-sdk) | The Python SDK for apps and extensions | AGPL-3.0-only |
+| [@imperal/ui-kit](https://github.com/imperalcloud/imperal-ui-kit) | The React renderer for declarative UI | Apache-2.0 |
+| [@imperal/design-tokens](https://github.com/imperalcloud/imperal-design-tokens) | Shared design tokens and theme presets | Apache-2.0 |
+| [ICNLI](https://icnli.org) | The open protocol of the ecosystem | CC BY-SA 4.0 |
 
 ---
 
