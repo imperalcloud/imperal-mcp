@@ -780,14 +780,14 @@ memory, so you read less, miss fewer callers and make up no names.
 5. Memory and other agents: `recall_context(query)` when work in a repo starts, `recall`, `search_history`,
    `state_lens`, `vault_log_read`; keep what lasts with `remember_fact` and `save_repo_note`. `live_sessions`:
    who else works; `message_session` writes to them as an agent, never as the user (it approves nothing).
-6. Say how you know: a claim about the system carries [L1 read], [L2 changed], [L3 checked] or [L4 live], else
-   [unchecked]; never state a name, file or size you did not read. The kernel checks answers.
+6. Say how you know: a claim about the system carries [L1 read], [L2 done], [L3 checked] or [L4 live], else
+   [unchecked]; never state a name, file or size you did not read. The kernel checks the final answer against its facts.
 7. After a result your thought starts with `learned: <one fact>`, then `expect: <exit 0 | "text" | reach: files>` and,
    when you lack something, `need: <it, in plain words>`. No secrets or raw file contents there,
    in messages or in memory.
 
 Apps: `list_apps`, `get_app`, `run_read_tool`, `run_write_tool` (money tools need panel approval), `upload_file`;
-build one with `validate_ir` -> `smoke_ir` -> `deploy_ir`. Pricing: a `frame` costs credits; every other tool is free.
+build one with `validate_ir` -> `smoke_ir` -> `deploy_ir`. Only a `frame` costs credits.
 """
 
 
