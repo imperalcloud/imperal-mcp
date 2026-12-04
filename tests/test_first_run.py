@@ -175,8 +175,10 @@ async def test_the_listing_is_lean_and_says_what_names_do_not(tmp_path):
     tools = await build_server(None, workspace=str(tmp_path)).list_tools()
     wire = sum(len(t.model_dump_json(exclude_none=True, by_alias=True)) for t in tools)
     # 0.9.13: 20 239 for 34 tools; 0.9.14 lean 18 000; 2026-11-15 the SDK's one contract (the kernel's and Webbee's
-    # words with the hints mcp kept apart, root/target said once in the instructions): 20 070 measured
-    assert wire <= 20100
+    # words with the hints mcp kept apart, root/target said once in the instructions): 20 070 measured; 2026-12-05
+    # descriptions v2 (owner: "the best tool descriptions, so agents pick them up right"): when to call, what each
+    # replaces, an example where the arguments are not obvious -- 20 876 measured
+    assert wire <= 21000
     for t in tools:
         assert "  " not in t.description and "\n" not in t.description, t.name
         for name, field in t.inputSchema.get("properties", {}).items():

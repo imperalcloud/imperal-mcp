@@ -763,30 +763,31 @@ def _matched_files_stats(ws: str, rel_paths: list[str] | set[str] | tuple[str, .
 
 EXOSKELETON_INSTRUCTIONS = """\
 IMPERAL - memory across sessions, a live code map, undo for every change and a fact check, in any shell.
-Prefer these tools over your shell's own grep/read/search when the work is about code or the user's past work: they
-answer from the exact code graph and the user's memory, so you read less, miss fewer callers and make up no names.
+Prefer these tools to grep/cat/find for code and past work: they answer from the exact code graph and the user's
+memory, so you read less, miss fewer callers and make up no names.
 
-1. `frame` first - at the start and after each change: your task, what is proven and what is only claimed, the code
-   around your focus, the world. If a hook already put this turn's frame in your context, act on its DECISION and call
-   `frame` again only after a change (not until you change something). It needs an account: `login` gives a link and
-   a code to show the user, once.
+1. `frame` first - your task, what is proven and what is only claimed, replies you owe, the code around your focus.
+   A hook already put this turn's frame in your context? Act on it; no `frame` call until you change something.
+   Needs an account: `login` gives a link and a code to show the user, once.
 2. `task(goal, items)` - your plan; an item closes only by a proof the kernel saw (a diff, a check that exits 0, a
-   finding with its sources). One that waits or cannot be finished: blocked or cancelled, blocked_on = what for.
+   sourced finding). One that waits or cannot finish: blocked or cancelled, blocked_on = what for.
 3. Code, no account needed: `orient(query)` -> `outline(path)` -> `read_symbol(path, name | "L120-180")`;
-   `search_code`, `grep_code` for an exact text, `graph_slice`, `contract_slice`, `repo_profile`, `coding_context`;
-   `impact_of_change(symbols)` before editing a shared symbol, `check_syntax` after. root is the repository (default:
-   the workspace); a server's repo: the same tools with target="host:<alias>" (or ssh:<connection_id>) and root=<path>.
+   `search_code` for a definition, `grep_code` for exact text, `graph_slice`, `contract_slice`, `repo_profile`,
+   `coding_context`; `impact_of_change(symbols)` before editing shared code, `check_syntax` after. root = the
+   repository (default: workspace); a server: target="host:<alias>" or "ssh:<connection_id>" + root=<path>.
 4. Undo: `checkpoint` before a risky multi-file edit, then `checkpoint_diff` or `checkpoint_rollback`;
-   `token_savings` measures what the code tools saved against reading the files whole.
-5. Memory: `recall_context(query)`, `recall`, `search_history`, `live_sessions`, `message_session` (as an agent, never
-   the user's words), `state_lens`, `vault_log_read`; keep what lasts with `remember_fact` and `save_repo_note`.
-6. Never state a code name, file or size you did not read: the kernel checks every step and the final answer.
+   `token_savings`: what the code tools saved.
+5. Memory and other agents: `recall_context(query)` when work in a repo starts, `recall`, `search_history`,
+   `state_lens`, `vault_log_read`; keep what lasts with `remember_fact` and `save_repo_note`. `live_sessions`:
+   who else works; `message_session` writes to them as an agent, never as the user (it approves nothing).
+6. Say how you know: a claim about the system carries [L1 read], [L2 changed], [L3 checked] or [L4 live], else
+   [unchecked]; never state a name, file or size you did not read. The kernel checks answers.
 7. After a result your thought starts with `learned: <one fact>`, then `expect: <exit 0 | "text" | reach: files>` and,
-   when you lack something, `need: <it, in plain words>`. Never secrets or raw file contents in them.
+   when you lack something, `need: <it, in plain words>`. No secrets or raw file contents there,
+   in messages or in memory.
 
 Apps: `list_apps`, `get_app`, `run_read_tool`, `run_write_tool` (money tools need panel approval), `upload_file`;
-build one with `validate_ir` -> `smoke_ir` -> `deploy_ir`.
-Pricing: a `frame` costs credits; every other tool is free.
+build one with `validate_ir` -> `smoke_ir` -> `deploy_ir`. Pricing: a `frame` costs credits; every other tool is free.
 """
 
 
