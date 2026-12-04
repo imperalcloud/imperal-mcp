@@ -13,6 +13,7 @@ The watch reads only -- it never sends, approves or answers anything."""
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import re
 import sys
@@ -113,22 +114,109 @@ def line_of(item: dict, whole: str = "") -> str:
             f"{body[:STARTS_CHARS].rstrip()} …{tail}")
 
 
+# One reader per session (frame pipeline spec v1, slice I): a running watch holds a lease on its session's queue, and
+# the shell's hooks do not drain the queue while the lease is alive -- a letter lands in exactly one place (live
+# 2026-12-04: the post-tool hook, the stop hook and the watch all drained one queue; a letter went wherever it was
+# taken first). The watch renews the lease every pass (at most every HEARTBEAT_S); a watch that died or was orphaned
+# stops renewing and the hooks drain again after LEASE_TTL_S.
+LEASE_TTL_S = 60.0
+HEARTBEAT_S = 20.0
+
+
+def lease_path(conversation: str) -> str:
+    from .hooks import spool_dir
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(conversation or "session"))[:120]
+    return os.path.join(spool_dir(), f"watch-{safe}.lease.json")
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError, ValueError, TypeError):
+        return True                          # it exists but is not ours to signal: alive
+    return True
+
+
+def write_lease(conversation: str, *, pid: int | None = None, now: Callable[[], float] = time.time) -> None:
+    import json
+    path = lease_path(conversation)
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"pid": int(pid or os.getpid()), "at": float(now()), "conversation": conversation}, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass                                 # no lease: the hooks keep draining, nothing is lost
+
+
+def release_lease(conversation: str, *, pid: int | None = None) -> None:
+    """Drop the lease if it is this watch's own (a newer watch's lease is left alone)."""
+    import json
+    path = lease_path(conversation)
+    try:
+        with open(path, encoding="utf-8") as f:
+            held = json.load(f)
+        if int(held.get("pid") or 0) == int(pid or os.getpid()):
+            os.remove(path)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def lease_held(conversation: str, *, now: Callable[[], float] = time.time) -> bool:
+    """A live watch holds this session's queue: renewed within LEASE_TTL_S by a process that still runs."""
+    import json
+    try:
+        with open(lease_path(conversation), encoding="utf-8") as f:
+            held = json.load(f)
+        fresh = now() - float(held.get("at") or 0) < LEASE_TTL_S
+        return bool(fresh and _pid_alive(int(held.get("pid") or 0)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def orphaned(*, ppid: Callable[[], int] = os.getppid, stream: TextIO | None = None) -> bool:
+    """Nobody reads this watch any more: its parent is gone (re-parented to init) or its stdout pipe has no reader.
+    Checked every pass -- a write would only fail once a letter came, and by then the letter is drained."""
+    if ppid() == 1:
+        return True
+    s = stream if stream is not None else sys.stdout
+    try:
+        import select
+        fd = s.fileno()
+        if not hasattr(select, "poll"):
+            return False
+        p = select.poll()
+        p.register(fd, select.POLLERR | select.POLLHUP)
+        return any(ev & (select.POLLERR | select.POLLHUP) for _, ev in p.poll(0))
+    except (OSError, ValueError, AttributeError, io.UnsupportedOperation):
+        return False
+
+
 async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: bool = False,
                 sleep: Callable[[float], Any] = asyncio.sleep, clock: Callable[[], float] = time.monotonic,
-                keep: Callable[[dict], str] = lambda item: "") -> int:
-    """Drain the session's queue forever (or once): every item becomes one line on ``out``, flushed. ``fetch`` is an
-    async call returning the gateway's ``{"items": [...]}``. A failure is said once (when it changes) and backed off;
-    a drained item is followed at once by the next poll (the gateway hands one per call). ``keep`` writes an item
-    whole and returns where (``keep_whole``). Returns the lines written."""
+                keep: Callable[[dict], str] = lambda item: "", until_message: bool = False,
+                heartbeat: Callable[[], bool] | None = None) -> int:
+    """Drain the session's queue forever (or once, or ``until_message``: up to the first letter, then exit -- one
+    notification, no idle re-arms): every item becomes one line on ``out``, flushed. ``fetch`` is an async call
+    returning the gateway's ``{"items": [...]}``. A failure is said once (when it changes), on ONE line, and backed off;
+    a drained item is followed at once by the next poll (the gateway hands one per call). ``keep`` writes an item whole
+    and returns where (``keep_whole``). ``heartbeat`` runs before every poll: it renews the lease and answers False
+    when the watch is orphaned -- the watch then stops BEFORE it drains anything. Returns the lines written."""
     written, failures, last_error, last_seen = 0, 0, "", clock()
     while True:
+        if heartbeat is not None and not heartbeat():
+            return written
         try:
             got = await fetch()
             items = [i for i in (got or {}).get("items") or [] if isinstance(i, dict) and str(i.get("text") or "").strip()]
             failures, last_error = 0, ""
         except Exception as exc:  # noqa: BLE001 -- a watch never dies on a blip; it says why, once
             items, failures = [], failures + 1
-            why = f"{type(exc).__name__}: {str(exc)[:200]}"
+            why = _plain(f"{type(exc).__name__}: {str(exc)[:200]}")      # one line: an HTML 502 page is many
             if why != last_error:
                 print(f"imperal-mcp watch: cannot read the queue now ({why}) -- retrying", file=out, flush=True)
                 last_error = why
@@ -140,12 +228,18 @@ async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: boo
             return written
         if items:
             continue                       # one item per call: the next may be waiting
+        if until_message and written:
+            return written                 # the queue is empty after the letter(s): one notification, done
         base = POLL_S if clock() - last_seen < IDLE_AFTER_S else IDLE_POLL_S
-        await sleep(min(base * (2 ** min(failures, 5)), BACKOFF_MAX_S) if failures else base)
+        wait = min(base * (2 ** min(failures, 5)), BACKOFF_MAX_S) if failures else base
+        await sleep(min(wait, HEARTBEAT_S))   # the lease is renewed at least every HEARTBEAT_S, backoff included
 
 
-def run(client, *, conversation: str = "", shell_session: str = "", workspace: str = "", once: bool = False) -> int:
-    """The CLI's entry: who the user is, which session, then the watch. Exit 2 when the session cannot be named."""
+def run(client, *, conversation: str = "", shell_session: str = "", workspace: str = "", once: bool = False,
+        until_message: bool = False) -> int:
+    """The CLI's entry: who the user is, which session, then the watch. Exit 2 when the session cannot be named.
+    Every stdout line is a letter or a failure -- the start notice goes to stderr, so a monitor needs no filter (live
+    2026-12-04: a `| grep -v` added to drop the start line held the letters in its buffer until the pipe closed)."""
     me = asyncio.run(client.whoami())
     conv = resolve_conversation(me, conversation=conversation, shell_session=shell_session, workspace=workspace)
     if not conv:
@@ -155,12 +249,29 @@ def run(client, *, conversation: str = "", shell_session: str = "", workspace: s
     if not conv.startswith(f"mcp-{me}-"):
         print(f"imperal-mcp watch: {conv} is not a session of yours", file=sys.stderr)
         return 2
-    print(f"imperal-mcp watch: watching {conv} -- every message to it is one line here", flush=True)
+    print(f"imperal-mcp watch: watching {conv} -- every message to it is one line on stdout", file=sys.stderr,
+          flush=True)
 
     async def fetch():
         return await client._request("GET", f"/v1/agent/sessions/{conv}/pending-steer", timeout=30)
+
+    beat = {"at": 0.0}
+
+    def heartbeat() -> bool:
+        if orphaned():
+            print("imperal-mcp watch: nobody reads this watch any more -- the queue is left to the hooks",
+                  file=sys.stderr, flush=True)
+            return False
+        if time.time() - beat["at"] >= HEARTBEAT_S / 2:
+            write_lease(conv)
+            beat["at"] = time.time()
+        return True
     try:
-        asyncio.run(watch(fetch, once=once, keep=lambda item: keep_whole(item, conv)))
+        asyncio.run(watch(fetch, once=once, until_message=until_message, keep=lambda item: keep_whole(item, conv),
+                          heartbeat=None if once else heartbeat))
     except KeyboardInterrupt:
         pass
+    finally:
+        if not once:
+            release_lease(conv)
     return 0

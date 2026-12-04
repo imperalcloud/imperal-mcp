@@ -344,6 +344,9 @@ def main(argv=None) -> None:
     p_watch.add_argument("--conversation", default="", help="The kernel session itself (mcp-<you>-<id>)")
     p_watch.add_argument("--workspace", default="", help="The folder the shell works in (default: current directory)")
     p_watch.add_argument("--once", action="store_true", help="Drain what is queued now and exit")
+    p_watch.add_argument("--until-message", action="store_true",
+                         help="Wait for the first message, hand it over and exit (one notification; run it again "
+                              "only while a reply is awaited)")
 
     p_sync = sub.add_parser(
         "sync-host",
@@ -413,7 +416,7 @@ def main(argv=None) -> None:
         from .client import ImperalClient
         from .watch import run as _watch
         raise SystemExit(_watch(ImperalClient(cfg), conversation=args.conversation, shell_session=args.session,
-                                workspace=args.workspace, once=args.once))
+                                workspace=args.workspace, once=args.once, until_message=args.until_message))
     if args.cmd == "status":
         exo = ExoskeletonRuntime(workspace=args.workspace)
         try:

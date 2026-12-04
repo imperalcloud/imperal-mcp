@@ -149,3 +149,63 @@ async def test_state_lens_names_another_session_of_yours(tmp_path, monkeypatch):
     assert seen[0] == ("state_lens", {"section": "path", "focus": "", "offset": 0,
                                       "conversation": "marathon-imp_u_a-r8ff6-sac6b46"})
     assert "conversation" not in seen[1][1]
+
+
+def test_until_message_hands_over_the_first_letter_and_exits():
+    answers = [{"items": []}, {"items": [{"text": "hello", "surface": "agent"}]}, {"items": []}]
+    slept = []
+
+    async def fetch():
+        return answers.pop(0) if answers else {"items": []}
+
+    async def sleep(s):
+        slept.append(s)
+    out = io.StringIO()
+    assert asyncio.run(w.watch(fetch, out=out, sleep=sleep, until_message=True)) == 1
+    assert out.getvalue().count("\n") == 1 and len(slept) == 1
+
+
+def test_an_orphaned_watch_stops_before_it_drains_anything():
+    calls = []
+
+    async def fetch():
+        calls.append(1)
+        return {"items": [{"text": "hello", "surface": "agent"}]}
+    out = io.StringIO()
+    assert asyncio.run(w.watch(fetch, out=out, heartbeat=lambda: False)) == 0
+    assert calls == [] and out.getvalue() == ""
+    assert w.orphaned(ppid=lambda: 1) is True
+
+
+def test_a_failure_is_one_line_even_when_the_gateway_answers_an_html_page():
+    answers = [RuntimeError("502: <html>\n<head><title>502 Bad Gateway</title></head>\n<body>\n</body></html>")]
+
+    async def fetch():
+        if answers:
+            raise answers.pop(0)
+        return {"items": []}
+
+    async def sleep(s):
+        raise asyncio.CancelledError
+    out = io.StringIO()
+    try:
+        asyncio.run(w.watch(fetch, out=out, sleep=sleep))
+    except asyncio.CancelledError:
+        pass
+    assert out.getvalue().count("\n") == 1 and "502 Bad Gateway" in out.getvalue()
+
+
+def test_the_lease_lives_while_renewed_by_a_running_process(tmp_path, monkeypatch):
+    import os
+    monkeypatch.setenv("IMPERAL_MCP_SPOOL", str(tmp_path))
+    conv = "mcp-imp_u_a-x"
+    assert w.lease_held(conv) is False
+    w.write_lease(conv)
+    assert w.lease_held(conv) is True
+    assert w.lease_held(conv, now=lambda: 10**10) is False            # not renewed within the TTL
+    w.release_lease(conv, pid=os.getpid() + 1)                         # another watch's release leaves it
+    assert w.lease_held(conv) is True
+    w.release_lease(conv)
+    assert w.lease_held(conv) is False
+    w.write_lease(conv, pid=2**22 + 12345)                             # a process that does not run
+    assert w.lease_held(conv) is False

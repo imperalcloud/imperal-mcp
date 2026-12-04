@@ -555,7 +555,9 @@ def test_a_continued_stop_is_never_held_again_and_the_text_is_cleaned(spool):
     H.Spool("s1").update(me="imp_u_ME")
     out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "d",
                               "stop_hook_active": True}, gateway=gw)
-    assert "decision" not in out and "Imperal:" in out["systemMessage"]
+    # a continued turn is never held again and never drains: the letters stay queued for the next reader
+    assert out is None or "decision" not in out
+    assert not any(c[0] == "pending" for c in gw.calls) and len(gw.queue) == 2
     gw.queue[:] = [{"text": "A" * 50_000, "surface": "agent"}, {"text": "go on\x07", "surface": "Bad Surface!"}]
     out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "d"}, gateway=gw)
     assert out["decision"] == "block" and len(out["reason"]) < H.INBOX_CHARS + 200
@@ -706,3 +708,56 @@ def test_the_request_whole_reaches_the_final_and_the_marks_are_said(spool):
     assert "not shown by what ran" in out["systemMessage"] and "7239a56" in out["systemMessage"]
     records = [b for n, b in gw.calls if n == "record"]
     assert records and all(b.get("client_event_id") for b in records)
+
+
+def test_a_live_watch_holds_the_queue_and_the_hooks_leave_it(spool, monkeypatch):
+    """Spec v1 slice I: one reader per session -- while a watch renews its lease, no hook drains the queue."""
+    from imperal_mcp import watch as W
+    H.Spool("s1").update(me="imp_u_ME")
+    conv = H.mcp_session("imp_u_ME", "s1")
+    W.write_lease(conv)
+    gw = _Inbox([{"text": AGENT, "surface": "agent"}])
+    assert H.run_hook("post-tool", CLAUDE_BASH, gateway=gw) is None
+    out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"}, gateway=gw)
+    assert out is None or out.get("decision") != "block"
+    assert not any(c[0] == "pending" for c in gw.calls) and len(gw.queue) == 1
+    # the watch is gone (lease older than the TTL): the hooks drain again
+    W.write_lease(conv, now=lambda: 0.0)
+    H.Spool("s1").update(inbox_at=0)
+    out = H.run_hook("post-tool", CLAUDE_BASH, gateway=gw)
+    assert "x" * 3000 in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_secret_in_a_tool_output_is_disclosed_by_kind_never_by_value(spool):
+    """Spec v1 slice T: a shell's own tool output cannot be rewritten by a hook -- the model is told what it holds."""
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n-----END OPENSSH PRIVATE KEY-----"
+    payload = {**CLAUDE_BASH, "tool_response": {"stdout": "cat id_ed25519\n" + key, "stderr": "", "exit_code": 0}}
+    out = H.run_hook("post-tool", payload, gateway=_Gateway())
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith("IMPERAL SECRET NOTICE") and "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ" not in ctx
+    clean = {**CLAUDE_BASH, "tool_response": {"stdout": "hello world", "stderr": "", "exit_code": 0}}
+    assert H.run_hook("post-tool", clean, gateway=_Gateway()) is None
+    own = {**payload, "tool_name": "mcp__imperal__read_symbol"}
+    assert H.secret_notice(own) == ""
+
+
+def test_the_frame_tool_answers_the_step_s_frame_again_while_nothing_changed(spool, tmp_path):
+    """Spec v1 slice F: one frame per step -- a second `frame` call with nothing new is never a second charged POST."""
+    from tests.test_exoskeleton import _Cloud
+    from imperal_mcp.exoskeleton import ExoskeletonRuntime
+    ws = tmp_path / "w"
+    ws.mkdir()
+    payload = {**CLAUDE_BASH, "cwd": str(ws)}
+    H.run_hook("post-tool", payload, gateway=_Gateway())
+    H.Spool("s1").update(step=4, me="imp_u_ME")
+    cloud = _Cloud({"/v1/auth/me": {"imperal_id": "imp_u_ME"}, "/v1/memory/frame": {"frame": "F5"}})
+    exo = ExoskeletonRuntime(workspace=str(ws), client=cloud)
+    first = exo.frame()
+    posts = sum(c[1] == "/v1/memory/frame" for c in cloud.calls)
+    again = exo.frame()
+    assert first["frame"] == again["frame"] == "F5" and again["cached"] is True and again["step"] == 5
+    assert sum(c[1] == "/v1/memory/frame" for c in cloud.calls) == posts           # no second POST
+    H.run_hook("post-tool", payload, gateway=_Gateway())                            # something happened
+    third = exo.frame()
+    assert "cached" not in third and third["step"] == 6
+    assert sum(c[1] == "/v1/memory/frame" for c in cloud.calls) == posts + 1

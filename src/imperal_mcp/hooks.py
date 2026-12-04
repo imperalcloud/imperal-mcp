@@ -719,6 +719,43 @@ def _clean(text: str) -> str:
     return str(scrub_secrets(str(defensive_scrub(str(text or "")))))
 
 
+FRAME_CACHE_CHARS = 60_000      # a cached frame kept in the spool state (the frame tool's own are not cut by the hook)
+
+
+def frame_cache_entry(step: int, text: str, where: str, target: str | None = "", groups: list | None = None,
+                      session: str = "") -> dict:
+    """The step's frame as the spool keeps it: the `frame` tool answers it again while nothing changed (spec v1
+    slice F: one frame per step, never a second charged POST)."""
+    return {"step": int(step), "text": str(text or "")[:FRAME_CACHE_CHARS], "where": str(where or ""),
+            "target": str(target or ""), "tool_groups": list(groups or []), "session": str(session or "")}
+
+
+def secret_notice(payload: dict) -> str:
+    """One line when a tool's output that already reached the model holds secret-looking values (spec v1 slice T: the
+    output is masked on its way to the kernel, but a shell's own tool output cannot be rewritten by a hook -- so it is
+    disclosed, never silently passed; live 2026-12-04: a grep printed a pre-shared key into a transcript). Names the
+    kinds and how many, never a value. "" when clean, for imperal-mcp's own tools (they mask at the source) and on
+    any failure."""
+    try:
+        name = str(payload.get("tool_name") or "")
+        if not name or _IMPERAL_TOOL.match(name):
+            return ""
+        text, _ok = _text_of(payload.get("tool_response"))
+        if not text:
+            return ""
+        from imperal_sdk.secret_mask import mask
+        found = mask(text)[1]
+        if not found:
+            return ""
+        kinds = sorted({str(f[0]) if isinstance(f, (list, tuple)) and f else "secret" for f in found})
+        return (f"IMPERAL SECRET NOTICE: the output of {name} you just read holds {len(found)} secret-looking value(s) "
+                f"({', '.join(kinds[:6])}). Do not repeat, quote or store them -- not in your answer, a message to "
+                "another agent, a memory or a commit; refer to them by name only. Tell the person if one should be "
+                "rotated.")
+    except Exception:
+        return ""
+
+
 def ignored(cwd: str) -> bool:
     """A folder the user keeps out of the vault (``IMPERAL_MCP_IGNORE``, paths joined by the OS separator)."""
     here = os.path.realpath(cwd or ".")
@@ -761,8 +798,11 @@ def _inbox(payload: dict, spool: "Spool", gateway, *, every: float = 0.0) -> str
     now = time.time()
     if every and now - float(st.get("inbox_at") or 0) < every:
         return ""
-    spool.update(inbox_at=now)
     conv = mcp_session(me, str(payload.get("session_id") or "default"))
+    from .watch import lease_held
+    if lease_held(conv):
+        return ""             # a live watch holds this session's queue: the letter lands there, once (spec v1 slice I)
+    spool.update(inbox_at=now)
     got: list = []
     try:
         for _ in range(INBOX_MAX):
@@ -918,6 +958,8 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         with contextlib.suppress(Exception):
             sync_moved_hosts(spool, items)      # a code map follows a commit made over ssh; never stops the hook
         said = _inbox(payload, spool, gateway, every=INBOX_EVERY_S)
+        notice = secret_notice(payload)
+        said = "\n\n".join(t for t in (notice, said) if t)
         return context_output(payload, said) if said else None
     if event == "session-start":
         try:
@@ -982,8 +1024,8 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         ans = _send(spool, _frame) or {}
         if ans.get("refused"):
             return context_output(payload, str(ans.get("content") or "the frame was not charged"))
-        spool.update(step=step)
         frame = str(ans.get("frame") or ans.get("content") or "")
+        spool.update(step=step, last_frame=frame_cache_entry(step, frame, where, "", [], sess))
         if len(frame) > HOOK_FRAME_CHARS:
             note = ("\n... (the rest of this frame is past your shell's context limit -- it is already paid and in "
                     "the vault: state_lens / recall open any part; call `frame` again only after you change something)")
@@ -991,12 +1033,13 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         return context_output(payload, frame) if frame.strip() else None
     if event == "stop":
         began = time.monotonic()
-        said = _inbox(payload, spool, gateway)
+        # a message came while the turn ran: the turn sees it before it ends -- once. A turn the stop hook already
+        # continued is never held again (no loop) and never drains: the letter stays queued for the next reader (a
+        # watch, the next tool call or the next stop). Before, it was drained and shown only to the person, cut to
+        # 2000 characters -- the agent never saw it (client scenarios S7, 2026-12-05).
+        holds = _shell(payload) in ("claude", "codex", "gemini", "antigravity")
+        said = "" if (payload.get("stop_hook_active") or not holds) else _inbox(payload, spool, gateway)
         if said:
-            # a message came while the turn ran: the turn sees it before it ends -- once; a turn the stop hook already
-            # continued is never held again (no loop): the message is then said to the user and the agent
-            if payload.get("stop_hook_active") or _shell(payload) not in ("claude", "codex", "gemini", "antigravity"):
-                return {"systemMessage": "Imperal: " + said[:2000]}
             return block_output(payload, said + "\n\nIt arrived while this turn ran: consider it before you finish.")
         final = last_answer(payload)
         if final.strip():

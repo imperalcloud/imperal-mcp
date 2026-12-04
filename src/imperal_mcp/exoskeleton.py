@@ -1416,6 +1416,12 @@ class ExoskeletonRuntime:
         allq = hooked + own
         pending = _bounded_items(allq)    # the OLDEST that fit one request's count AND size (kernel k136)
         sent_memory = memory[:_MEMORY_MAX]
+        cached = self._cached_frame(spool, where, target) if not (pending or sent_memory) else None
+        if cached is not None:
+            # nothing happened since the last frame of this step (the prompt hook's or this tool's): the same frame,
+            # never a second charged POST (spec v1 slice F; live 2026-12-05: a step could be framed and charged twice)
+            self._put_back(spool, hooked, allq, memory)
+            return cached
         self._exchange = []
         try:
             if self._client is None:
@@ -1436,10 +1442,28 @@ class ExoskeletonRuntime:
             return {"ok": False, "content": f"frame unavailable: {type(exc).__name__}: {str(exc)[:200]}"}
         self._frame_step = step
         self._put_back(spool, hooked, allq[len(pending):], memory[len(sent_memory):])
+        text, groups = str(ans.get("frame") or ""), list(ans.get("tool_groups") or [])
+        from .hooks import frame_cache_entry
         if spool is not None:
-            spool.update(step=step, repo_key=repo_key or "")
-        return {"ok": True, "frame": str(ans.get("frame") or ""), "tool_groups": list(ans.get("tool_groups") or []),
-                "session_id": session, "step": self._frame_step}
+            spool.update(step=step, repo_key=repo_key or "",
+                         last_frame=frame_cache_entry(step, text, where, target, groups, session))
+        return {"ok": True, "frame": text, "tool_groups": groups, "session_id": session, "step": self._frame_step}
+
+    def _cached_frame(self, spool: Any, where: str, target: str | None) -> dict[str, Any] | None:
+        """The frame already built for the session's current step at the same place, or None."""
+        if spool is None:
+            return None
+        st = spool.state()
+        got = st.get("last_frame")
+        if not isinstance(got, dict) or not str(got.get("text") or "").strip():
+            return None
+        if int(got.get("step") or -1) != int(st.get("step") or 0):
+            return None
+        if str(got.get("where") or "") != str(where or "") or str(got.get("target") or "") != str(target or ""):
+            return None
+        return {"ok": True, "frame": str(got["text"]), "tool_groups": list(got.get("tool_groups") or []),
+                "session_id": str(got.get("session") or ""), "step": int(got["step"]), "cached": True,
+                "note": "nothing changed since this step's frame was built -- the same frame, not charged again"}
 
     def resolve_workspace(self, root: str | None = None) -> str:
         ws_real = self._default_root
