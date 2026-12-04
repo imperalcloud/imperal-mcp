@@ -199,21 +199,34 @@ def orphaned(*, ppid: Callable[[], int] = os.getppid, stream: TextIO | None = No
 async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: bool = False,
                 sleep: Callable[[float], Any] = asyncio.sleep, clock: Callable[[], float] = time.monotonic,
                 keep: Callable[[dict], str] = lambda item: "", until_message: bool = False,
-                heartbeat: Callable[[], bool] | None = None) -> int:
+                heartbeat: Callable[[], Any] | None = None, ack: Callable[[dict], Any] | None = None) -> int:
     """Drain the session's queue forever (or once, or ``until_message``: up to the first letter, then exit -- one
     notification, no idle re-arms): every item becomes one line on ``out``, flushed. ``fetch`` is an async call
     returning the gateway's ``{"items": [...]}``. A failure is said once (when it changes), on ONE line, and backed off;
     a drained item is followed at once by the next poll (the gateway hands one per call). ``keep`` writes an item whole
-    and returns where (``keep_whole``). ``heartbeat`` runs before every poll: it renews the lease and answers False
-    when the watch is orphaned -- the watch then stops BEFORE it drains anything. Returns the lines written."""
+    and returns where (``keep_whole``). ``heartbeat`` (sync or async) runs before every poll: it renews the lease and
+    answers False when the watch is orphaned -- the watch then stops BEFORE it drains anything. ``ack`` (inbox schema I
+    v1) is called for every item with an ``iid`` AFTER its line is out; a redelivered item already shown is acked
+    again, never shown twice. Returns the lines written."""
     written, failures, last_error, last_seen = 0, 0, "", clock()
+    shown: set = set()
+    held_by_said = ""
     while True:
-        if heartbeat is not None and not heartbeat():
-            return written
+        if heartbeat is not None:
+            alive = heartbeat()
+            if asyncio.iscoroutine(alive):
+                alive = await alive
+            if not alive:
+                return written
         try:
             got = await fetch()
             items = [i for i in (got or {}).get("items") or [] if isinstance(i, dict) and str(i.get("text") or "").strip()]
             failures, last_error = 0, ""
+            holder = _plain(str((got or {}).get("reader_held_by") or ""))
+            if holder and holder != held_by_said:
+                print(f"imperal-mcp watch: another reader holds this session's messages ({holder}) -- they go there",
+                      file=out, flush=True)
+            held_by_said = holder
         except Exception as exc:  # noqa: BLE001 -- a watch never dies on a blip; it says why, once
             items, failures = [], failures + 1
             why = _plain(f"{type(exc).__name__}: {str(exc)[:200]}")      # one line: an HTML 502 page is many
@@ -221,9 +234,20 @@ async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: boo
                 print(f"imperal-mcp watch: cannot read the queue now ({why}) -- retrying", file=out, flush=True)
                 last_error = why
         for item in items:
-            print(line_of(item, keep(item)), file=out, flush=True)      # kept whole first, then told
-            written += 1
-            last_seen = clock()
+            iid = str(item.get("iid") or "")
+            if not (iid and iid in shown):
+                print(line_of(item, keep(item)), file=out, flush=True)      # kept whole first, then told
+                written += 1
+                last_seen = clock()
+            if iid:
+                shown.add(iid)
+                if ack is not None:
+                    try:
+                        done = ack(item)                                     # acked only once it is out
+                        if asyncio.iscoroutine(done):
+                            await done
+                    except Exception:  # noqa: BLE001 -- an unacked item comes back (redelivered) and is not shown again
+                        pass
         if once:
             return written
         if items:
@@ -252,26 +276,50 @@ def run(client, *, conversation: str = "", shell_session: str = "", workspace: s
     print(f"imperal-mcp watch: watching {conv} -- every message to it is one line on stdout", file=sys.stderr,
           flush=True)
 
+    import socket
+    from .hooks import reader_query
+    reader = f"watch:{socket.gethostname()}:{os.getpid()}"[:80]
+    base = f"/v1/agent/sessions/{conv}"
+
     async def fetch():
-        return await client._request("GET", f"/v1/agent/sessions/{conv}/pending-steer", timeout=30)
+        return await client._request("GET", f"{base}/pending-steer?{reader_query(reader)}", timeout=30)
+
+    async def ack(item: dict):
+        return await client._request("POST", f"{base}/pending-steer/ack",
+                                     json={"iid": str(item.get("iid")), "reader": reader, "shown": "context"},
+                                     timeout=10)
 
     beat = {"at": 0.0}
 
-    def heartbeat() -> bool:
+    async def heartbeat() -> bool:
         if orphaned():
             print("imperal-mcp watch: nobody reads this watch any more -- the queue is left to the hooks",
                   file=sys.stderr, flush=True)
             return False
         if time.time() - beat["at"] >= HEARTBEAT_S / 2:
-            write_lease(conv)
+            write_lease(conv)                 # this machine's hooks see it without a call
+            try:                              # every machine sees it (schema I v1); an older gateway has no lease
+                await client._request("POST", f"{base}/inbox/reader", json={"reader": reader, "ttl_s": int(LEASE_TTL_S)},
+                                      timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
             beat["at"] = time.time()
         return True
+
+    async def main() -> None:
+        try:
+            await watch(fetch, once=once, until_message=until_message, keep=lambda item: keep_whole(item, conv),
+                        heartbeat=None if once else heartbeat, ack=ack)
+        finally:
+            if not once:
+                release_lease(conv)
+                try:
+                    from urllib.parse import quote
+                    await client._request("DELETE", f"{base}/inbox/reader?reader={quote(reader)}", timeout=5)
+                except Exception:  # noqa: BLE001 -- the gateway frees it after the TTL anyway
+                    pass
     try:
-        asyncio.run(watch(fetch, once=once, until_message=until_message, keep=lambda item: keep_whole(item, conv),
-                          heartbeat=None if once else heartbeat))
+        asyncio.run(main())
     except KeyboardInterrupt:
         pass
-    finally:
-        if not once:
-            release_lease(conv)
     return 0

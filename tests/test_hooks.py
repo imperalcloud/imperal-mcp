@@ -761,3 +761,46 @@ def test_the_frame_tool_answers_the_step_s_frame_again_while_nothing_changed(spo
     third = exo.frame()
     assert "cached" not in third and third["step"] == 6
     assert sum(c[1] == "/v1/memory/frame" for c in cloud.calls) == posts + 1
+
+
+class _AckInbox(_Inbox):
+    def __init__(self, queue, held_by=""):
+        super().__init__(queue)
+        self.held_by = held_by
+
+    def pending(self, conversation):
+        self._go("pending", {"conversation": conversation})
+        if self.held_by:
+            return {"items": [], "reader_held_by": self.held_by}
+        return {"items": [self.queue.pop(0)]} if self.queue else {"items": []}
+
+    def ack(self, conversation, iid, shown="context"):
+        self._go("ack", {"conversation": conversation, "iid": iid, "shown": shown})
+        return {"ok": True}
+
+
+def test_a_hook_acks_what_it_shows_and_never_shows_a_redelivered_item_twice(spool):
+    """Inbox schema I v1: shown in the agent's context = acked; a redelivered one (lost ack) is acked again only."""
+    H.Spool("s1").update(me="imp_u_ME")
+    item = {"text": AGENT, "surface": "agent", "iid": "agent.7"}
+    gw = _AckInbox([dict(item)])
+    ctx = H.run_hook("post-tool", CLAUDE_BASH, gateway=gw)["hookSpecificOutput"]["additionalContext"]
+    assert "x" * 3000 in ctx
+    assert ("ack", {"conversation": H.mcp_session("imp_u_ME", "s1"), "iid": "agent.7", "shown": "context"}) in gw.calls
+    H.Spool("s1").update(inbox_at=0)
+    gw.queue.append(dict(item, redelivered=True, tries=2))
+    assert H.run_hook("post-tool", CLAUDE_BASH, gateway=gw) is None                     # not shown twice
+    assert sum(c[0] == "ack" for c in gw.calls) == 2                                    # but acked again
+
+
+def test_a_hook_stays_out_when_the_gateway_names_another_reader(spool):
+    H.Spool("s1").update(me="imp_u_ME")
+    gw = _AckInbox([{"text": AGENT, "surface": "agent", "iid": "agent.8"}], held_by="watch:other-mac:42")
+    assert H.run_hook("post-tool", CLAUDE_BASH, gateway=gw) is None
+    assert len(gw.queue) == 1 and not any(c[0] == "ack" for c in gw.calls)
+
+
+def test_the_hook_asks_the_gateway_with_ack_and_its_reader():
+    from urllib.parse import parse_qs
+    q = parse_qs(H.reader_query(H.hook_reader()))
+    assert q["ack"] == ["1"] and q["reader"][0].startswith("hook:")

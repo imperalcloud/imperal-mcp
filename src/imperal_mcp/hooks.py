@@ -787,6 +787,42 @@ def _inbox_text(text: str) -> str:
     return t if len(t) <= INBOX_ITEM_CHARS else t[:INBOX_ITEM_CHARS].rstrip() + " … [the rest: recall in this conversation]"
 
 
+def hook_reader() -> str:
+    """This machine's hooks as one inbox reader (schema I v1: ``hook:<host>``)."""
+    import socket
+    return f"hook:{socket.gethostname()}"[:80]
+
+
+def reader_query(reader: str) -> str:
+    from urllib.parse import urlencode
+    return urlencode({"ack": 1, "reader": reader})
+
+
+SEEN_IIDS_KEPT = 300     # the newest delivered item ids a spool remembers (a redelivered one is acked, not shown twice)
+
+
+def _first_showing(spool: "Spool", items: list, conv: str, gateway) -> list:
+    """Inbox schema I v1 (ack + lease): the items this hook shows -- each acked as shown in the agent's context; one
+    already shown here (redelivered: its ack was lost) is acked again and not shown twice. Items without an ``iid``
+    come from a gateway without ack (taken destructively, as before) and are shown as they are."""
+    ack = getattr(gateway, "ack", None)
+    seen = list(spool.state().get("seen_iids") or [])
+    out = []
+    for item in items:
+        iid = str(item.get("iid") or "")
+        if iid and iid not in seen:
+            out.append(item)
+            seen.append(iid)
+        elif not iid:
+            out.append(item)
+        if iid and ack is not None:
+            with contextlib.suppress(Exception):
+                ack(conv, iid, "context")
+    if any(i.get("iid") for i in items):
+        spool.update(seen_iids=seen[-SEEN_IIDS_KEPT:])
+    return out
+
+
 def _inbox(payload: dict, spool: "Spool", gateway, *, every: float = 0.0) -> str:
     """The agent messages waiting for this session, whole, as the agent reads them -- "" when none (or no session is
     known yet, or the gateway does not answer: a hook never waits on it)."""
@@ -806,13 +842,17 @@ def _inbox(payload: dict, spool: "Spool", gateway, *, every: float = 0.0) -> str
     got: list = []
     try:
         for _ in range(INBOX_MAX):
-            items = [i for i in (take(conv) or {}).get("items") or [] if isinstance(i, dict)
+            answer = take(conv) or {}
+            if answer.get("reader_held_by"):
+                break             # the gateway says a live reader (a watch, maybe on another machine) holds the queue
+            items = [i for i in answer.get("items") or [] if isinstance(i, dict)
                      and str(i.get("text") or "").strip()]
             if not items:
                 break
             got += items
     except Exception:
         pass
+    got = _first_showing(spool, got, conv, gateway)
     # every message between markers carrying a nonce of this call: a body cannot forge a boundary or another source
     import secrets
     tag = secrets.token_hex(6)
@@ -1110,8 +1150,15 @@ class _Gateway:
 
     def pending(self, conversation: str) -> dict:
         """One queued message for this session (the gateway hands one per call) -- the queue ``imperal-mcp watch``
-        drains; a short wait: a hook never stalls the shell on it."""
-        return self._call("GET", f"/v1/agent/sessions/{conversation}/pending-steer", timeout=4.0) or {}
+        drains; a short wait: a hook never stalls the shell on it. Asked with ack (inbox schema I v1): the item stays in
+        flight until acked, and a live reader's lease is answered with ``reader_held_by`` instead of an item; a gateway
+        without ack ignores the query and hands the item over as before."""
+        return self._call("GET", f"/v1/agent/sessions/{conversation}/pending-steer?{reader_query(hook_reader())}",
+                          timeout=4.0) or {}
+
+    def ack(self, conversation: str, iid: str, shown: str = "context") -> dict:
+        return self._call("POST", f"/v1/agent/sessions/{conversation}/pending-steer/ack",
+                          {"iid": iid, "reader": hook_reader(), "shown": shown}, timeout=4.0) or {}
 
     def final(self, body: dict, timeout: float = FINAL_WAIT_S) -> dict:
         return self._call("POST", "/v1/memory/frame/final", body, timeout=timeout) or {}

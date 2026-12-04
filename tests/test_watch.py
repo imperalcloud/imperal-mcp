@@ -209,3 +209,59 @@ def test_the_lease_lives_while_renewed_by_a_running_process(tmp_path, monkeypatc
     assert w.lease_held(conv) is False
     w.write_lease(conv, pid=2**22 + 12345)                             # a process that does not run
     assert w.lease_held(conv) is False
+
+
+def test_an_acked_item_is_shown_once_even_when_redelivered():
+    """Inbox schema I v1: the watch acks after the line is out; a redelivered item (lost ack) is acked, not re-shown."""
+    answers = [{"items": [{"text": "first", "surface": "agent", "iid": "agent.1"}]},
+               {"items": [{"text": "first", "surface": "agent", "iid": "agent.1", "redelivered": True, "tries": 2}]},
+               {"items": [{"text": "old gateway, no iid", "surface": "agent"}]}, {"items": []}]
+    acked = []
+
+    async def fetch():
+        return answers.pop(0) if answers else {"items": []}
+
+    async def ack(item):
+        acked.append(item["iid"])
+
+    async def sleep(s):
+        raise asyncio.CancelledError
+    out = io.StringIO()
+    try:
+        asyncio.run(w.watch(fetch, out=out, sleep=sleep, ack=ack))
+    except asyncio.CancelledError:
+        pass
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 2 and "first" in lines[0] and "old gateway" in lines[1]
+    assert acked == ["agent.1", "agent.1"]
+
+
+def test_a_queue_held_by_another_reader_is_said_once():
+    answers = [{"items": [], "reader_held_by": "watch:other:1"}] * 3
+
+    async def fetch():
+        return answers.pop(0) if answers else {"items": []}
+    slept = []
+
+    async def sleep(s):
+        slept.append(s)
+        if len(slept) >= 3:
+            raise asyncio.CancelledError
+    out = io.StringIO()
+    try:
+        asyncio.run(w.watch(fetch, out=out, sleep=sleep))
+    except asyncio.CancelledError:
+        pass
+    assert out.getvalue().count("another reader holds") == 1
+
+
+def test_an_async_heartbeat_is_awaited():
+    calls = []
+
+    async def heartbeat():
+        calls.append(1)
+        return False
+
+    async def fetch():
+        raise AssertionError("polled after the heartbeat said stop")
+    assert asyncio.run(w.watch(fetch, out=io.StringIO(), heartbeat=heartbeat)) == 0 and calls == [1]
