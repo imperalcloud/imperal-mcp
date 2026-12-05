@@ -970,8 +970,8 @@ def test_a_thread_id_is_taken_only_from_the_kernels_header_never_from_the_body()
 
 
 def test_the_final_records_the_turn_once_the_gateway_says_it_can(spool):
-    """Frame pipeline J: one round trip -- after a final answers recorded: true, the next Stop sends the exchange in
-    the final and no separate record; a gateway that stops recording gets the items back for the next record."""
+    """Frame pipeline J: recorded before judged -- the old order until the gateway answers a "recorded" field; then
+    the turn's calls ride the final (one round trip); a gateway rolled back gets them recorded at once."""
     class _Rec(_Gateway):
         def __init__(self, recorded):
             super().__init__(hold=False)
@@ -979,25 +979,24 @@ def test_the_final_records_the_turn_once_the_gateway_says_it_can(spool):
 
         def final(self, body, timeout=None):
             self._go("final", body)
-            return {"hold": False, **({"recorded": True} if self.recorded else {})}
+            return {"hold": False, **({"recorded": bool(body.get("exchange"))} if self.recorded else {})}
     H.Spool("s1").update(me="imp_u_ME")
-    gw = _Rec(True)
     stop = {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"}
-    H.run_hook("stop", stop, gateway=gw)
-    assert H.Spool("s1").state().get("final_records") is True
+    gw = _Rec(True)
+    H.run_hook("stop", stop, gateway=gw)                                    # learns: the gateway answers "recorded"
+    assert [n for n, _ in gw.calls if n in ("record", "final")] == ["record", "final"] and H.gateway_knows("final_records")
     H.run_hook("post-tool", CLAUDE_BASH, gateway=gw)
     gw.calls.clear()
     H.run_hook("stop", stop, gateway=gw)
     finals = [c[1] for c in gw.calls if c[0] == "final"]
-    assert finals and [e["tool"] for e in finals[-1]["exchange"]] == ["bash"]
-    assert not any(c[0] == "record" and c[1].get("exchange") for c in gw.calls)
-    # rolled back: no "recorded" -> the items come back and the flag goes
-    gw2 = _Rec(False)
+    assert [e["tool"] for e in finals[-1]["exchange"]] == ["bash"]
+    assert not any(c[0] == "record" and c[1].get("exchange") for c in gw.calls) and H.Spool("s1").peek()[0] == []
+    gw2 = _Rec(False)                                                       # rolled back
     H.run_hook("post-tool", CLAUDE_BASH, gateway=gw2)
+    gw2.calls.clear()
     H.run_hook("stop", stop, gateway=gw2)
-    assert H.Spool("s1").state().get("final_records") is False
-    assert [i["tool"] for i in H.Spool("s1").peek()[0]] == ["bash"]
-
+    recs = [c[1] for c in gw2.calls if c[0] == "record" and c[1].get("exchange")]
+    assert recs and not H.gateway_knows("final_records") and H.Spool("s1").peek()[0] == []
 
 def test_a_hold_is_never_skipped_when_the_inbox_fails_or_a_letter_came(spool):
     """Security review 2026-12-05: the final's hold and a letter both hold the turn; an inbox failure is no letter."""

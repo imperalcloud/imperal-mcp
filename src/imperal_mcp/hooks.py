@@ -978,6 +978,37 @@ def _inbox(payload: dict, spool: "Spool", gateway, *, every: float = 0.0) -> str
     return text if len(text) <= INBOX_CHARS else text[:INBOX_CHARS].rstrip() + " … [more: recall in this conversation]"
 
 
+def _caps_path() -> str:
+    return os.path.join(spool_dir(), "gateway-caps.json")
+
+
+def gateway_knows(cap: str) -> bool:
+    """What the user's gateway has shown it can do (one file for every session of this machine)."""
+    try:
+        with open(_caps_path(), encoding="utf-8") as f:
+            return bool((json.load(f) or {}).get(cap))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def learn_gateway(cap: str, value: bool = True) -> None:
+    path = _caps_path()
+    with contextlib.suppress(Exception):
+        with _locked(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    caps = json.load(f) or {}
+            except (OSError, ValueError):
+                caps = {}
+            if caps.get(cap) == value:
+                return
+            caps[cap] = value
+            tmp = path + ".tmp"
+            with _private(tmp, "w") as f:
+                json.dump(caps, f)
+            os.replace(tmp, path)
+
+
 def _final_recording(spool: "Spool", gateway, body: dict, st: dict, wait: float) -> dict:
     """The final check that also records the turn (frame pipeline J, 2026-12-05: FrameFinalIn takes exchange, memory
     and client_event_id; one round trip instead of record + final). What it carried goes back to the spool unless the
@@ -995,7 +1026,6 @@ def _final_recording(spool: "Spool", gateway, body: dict, st: dict, wait: float)
         raise
     if got.get("recorded") is not True:
         spool.restore(items, memory)
-        spool.update(final_records=False)
     return got
 
 
@@ -1244,9 +1274,9 @@ def _stop_checked(payload: dict, spool: "Spool", gateway, shell_session: str, be
                                    "exchange": items, "memory": memory, "repo_key": str(st.get("repo_key") or ""),
                                    "session_repo": repo})
         _flush(spool, _record)          # a long turn: every call of it, oldest first (kernel k136)
-        merged = bool(st.get("final_records"))
+        merged = gateway_knows("final_records")
         if not merged:
-            _send(spool, _record)
+            _send(spool, _record)       # recorded BEFORE it is judged, until the gateway records in the final itself
         _flush_agents(shell_session, str(spool.state().get("me") or ""), gateway)
         sent_text = _clean(final)[:20000]
         wait = _final_wait(began)
@@ -1256,12 +1286,16 @@ def _stop_checked(payload: dict, spool: "Spool", gateway, shell_session: str, be
                 "repo_key": str(st.get("repo_key") or ""), "session_repo": repo,
                 "tools": list(mcp_tool_names()), "given": str(st.get("given") or "")[:GIVEN_CHARS],
                 **({"told": bounded_told(st.get("told"))} if st.get("told") else {})}
-        if merged:
-            got = _final_recording(spool, gateway, body, st, wait)
-        else:
-            got = gateway.final(body, timeout=wait)
-            if (got or {}).get("recorded") is True:
-                spool.update(final_records=True)     # this gateway records the step in the final: one call from now
+        # a gateway that records in the final (it answers a "recorded" field) gets the turn's calls in it -- one round
+        # trip; until one says so, the calls were recorded above and the final carries an empty, id'd exchange that
+        # lets the gateway say it can
+        got = _final_recording(spool, gateway, body, st, wait)
+        if "recorded" in (got or {}):
+            learn_gateway("final_records")
+        elif merged:
+            learn_gateway("final_records", False)   # a gateway rolled back: the calls came back and are recorded now
+            with contextlib.suppress(Exception):
+                _send(spool, _record)
         said = ""
         if letters is not None:
             try:      # the inbox's own calls are short (4 s each); a failure or a timeout is "no letter", never a skip
