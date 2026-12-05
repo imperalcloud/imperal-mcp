@@ -7,6 +7,13 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.30 - 2026-12-05
+
+The hook's short frame is the default, and a watch from a replaced install ends instead of retrying.
+
+- **The short frame first.** The protocol no longer tells the shell to call the frame tool at the start and after every change: the prompt hook already puts the short frame in context each turn. The frame tool is called only when that frame says the step needs more, or no hook runs in the shell.
+- **A watch on a replaced install ends.** When an upgrade moves imperal-mcp (for example onto another Python), a running `imperal-mcp watch` says once "this install was replaced -- start the watch again" and exits with code 3, instead of retrying a dead install forever. A network blip is still retried.
+
 ## 0.9.29 - 2026-12-05
 
 The door sees every argument, and the client's settings come from the admin (needs the gateway and kernel of the same day).
