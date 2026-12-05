@@ -770,11 +770,11 @@ def bounded_told(told: Any) -> list:
     """``told`` for /frame/final: [{kind: frame_cut|notice|system, text}], at most TOLD_MAX x TOLD_CHARS. frame_cut's
     text is the character index where the hook cut the frame -- the kernel marks the lines past it as not seen by the
     model, so a claim resting only on them is "could not check", never "not proven"."""
-    out = []
+    out, chars = [], conf(None, "told_chars", TOLD_CHARS)
     for t in told or []:
         if isinstance(t, dict) and t.get("kind") in ("frame_cut", "notice", "system"):
-            out.append({"kind": t["kind"], "text": str(t.get("text") or "")[:TOLD_CHARS]})
-    return out[-TOLD_MAX:]
+            out.append({"kind": t["kind"], "text": str(t.get("text") or "")[:chars]})
+    return out[-conf(None, "told_max", TOLD_MAX):]
 
 
 FRAME_CACHE_CHARS = 60_000      # a cached frame kept in the spool state (the frame tool's own are not cut by the hook)
@@ -797,7 +797,7 @@ def late_lines(final: dict) -> list:
     line}] in this /frame/final answer) -- shown to the person first, as a correction: they already read that answer,
     so the correction must reach them, not only the agent's next frame. [] when there are none (or an older kernel)."""
     out = []
-    for f in (final.get("late_findings") or [])[:LATE_SHOWN]:
+    for f in (final.get("late_findings") or [])[:conf(None, "late_shown", LATE_SHOWN)]:
         if not isinstance(f, dict):
             continue
         line = " ".join(str(f.get("line") or "").split())[:240]
@@ -1002,6 +1002,63 @@ def _caps_path() -> str:
     return os.path.join(spool_dir(), "gateway-caps.json")
 
 
+CONFIG_TTL_S, NO_CONFIG_TTL_S = 600.0, 3600.0
+_CONFIG_MEMO: dict = {}
+
+
+def client_config(gateway=None) -> dict:
+    """The client settings the gateway serves from the admin's unified_config row (GET /v1/client/config, owner
+    2026-12-05: no hardcode) -- cached for every session of this machine for config_ttl_s; the code values are only
+    the fallback while the gateway has not answered (an older gateway answers 404: asked again after an hour)."""
+    if "v" in _CONFIG_MEMO and time.time() - _CONFIG_MEMO["at"] < 30:
+        return _CONFIG_MEMO["v"]
+    cached = {}
+    try:
+        with open(_caps_path(), encoding="utf-8") as f:
+            cached = (json.load(f) or {}).get("client_config") or {}
+    except (OSError, ValueError, AttributeError):
+        cached = {}
+    fresh = isinstance(cached, dict) and cached.get("gw") == _gateway_id() and \
+        time.time() - float(cached.get("at") or 0) < float(cached.get("ttl") or CONFIG_TTL_S)
+    value = dict(cached.get("v") or {}) if isinstance(cached, dict) else {}
+    fetch = getattr(gateway, "client_config", None)
+    if not fresh and fetch is not None:
+        entry = None
+        try:
+            got = fetch() or {}
+            if isinstance(got, dict):
+                ttl = got.get("config_ttl_s")
+                ttl = float(ttl) if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl > 0 else CONFIG_TTL_S
+                entry, value = {"v": got, "at": time.time(), "ttl": ttl, "gw": _gateway_id()}, dict(got)
+        except Exception as exc:
+            if getattr(exc, "status_code", None) in (404, 405):
+                entry, value = {"v": {}, "at": time.time(), "ttl": NO_CONFIG_TTL_S, "gw": _gateway_id()}, {}
+        if entry is not None:
+            path = _caps_path()
+            with contextlib.suppress(Exception):
+                with _locked(path):
+                    try:
+                        with open(path, encoding="utf-8") as f:
+                            caps = json.load(f) or {}
+                    except (OSError, ValueError):
+                        caps = {}
+                    caps["client_config"] = entry
+                    tmp = path + ".tmp"
+                    with _private(tmp, "w") as f:
+                        json.dump(caps, f)
+                    os.replace(tmp, path)
+    _CONFIG_MEMO.update(v=value, at=time.time())
+    return value
+
+
+def conf(gateway, key: str, default):
+    """One client setting: the gateway's value when it served a valid one, else the code's default (same type)."""
+    v = client_config(gateway).get(key)
+    if isinstance(default, bool) or not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
+        return default
+    return type(default)(v)
+
+
 def _gateway_id() -> str:
     try:
         from .config import Config
@@ -1091,20 +1148,63 @@ def local_level(payload: dict) -> int | None:
     return 0 if all(tool in reads for tool, _args in calls) else None
 
 
-def gate_call(payload: dict) -> dict | None:
-    """The call as the door judges it: the same normalization as the exchange record, whole, secrets masked (the mask
-    is deterministic, so a CONFIRM's sha of the call is stable). None when the call has no normalized form."""
-    calls = normalized_calls(payload)
-    if not calls:
-        return None
-    tool, args = calls[0] if len(calls) == 1 else ("apply_patch", {"edits": [a for _t, a in calls]})
+# what each family's normalization carries; any other input key is DROPPED by it -- the door then still sees it in
+# ``input``, and the client never turns a dropped or masked executable part into a plain allow (security review
+# 2026-12-05: MultiEdit's edits, Bash's sandbox flag, an Agent's prompt were judged unseen)
+_GATE_CARRIED = {"bash": {"command", "cmd", "CommandLine", "cwd", "workdir", "description", "timeout",
+                          "run_in_background"},          # the same command, only not waited for
+                 "edit_file": {"file_path", "path", "absolute_path", "AbsolutePath", "old_string", "new_string",
+                               "replace_all"},           # every match in the same file: still that file's edit
+                 "write_file": {"file_path", "path", "absolute_path", "AbsolutePath", "content"},
+                 "read_file": {"file_path", "path", "absolute_path", "AbsolutePath", "offset", "limit", "pages"},
+                 "glob": None, "grep": None}                    # None: every key is carried (stringified)
+_EXECUTABLE = ("command", "cmd", "CommandLine", "content", "new_string", "edits", "prompt", "input", "patch")
+
+
+def _masked(value):
     try:
         from imperal_sdk.secret_mask import scrub_secrets
     except Exception:
-        def scrub_secrets(t):
-            return t
-    clean = {k: scrub_secrets(v) if isinstance(v, str) else v for k, v in args.items()}
-    return {"tool": tool, "args": clean}
+        return value
+    if isinstance(value, str):
+        return scrub_secrets(value)
+    if isinstance(value, (list, dict)):
+        return json.loads(scrub_secrets(json.dumps(value, ensure_ascii=False, default=str)))
+    return value
+
+
+def gate_call(payload: dict) -> dict | None:
+    """The call as the door judges it: the normalized form the exchange record uses (only for the shell's OWN tools --
+    any other tool keeps its real name and every argument: no tool is ever taken for a local bash) plus the whole raw
+    ``input`` and the shell's tool name, secrets masked deterministically. ``dropped`` / ``masked`` say when the
+    normalization left an input key out or a mask replaced part of an executable argument -- the client then never
+    turns the door's allow into a plain allow."""
+    payload = normalize(payload)
+    name = str(payload.get("tool_name") or "")
+    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    calls = normalized_calls(payload)
+    if not calls and not name:
+        return None
+    low = name.lower()
+    family = calls[0][0] if len(calls) == 1 else ""
+    own_shell = low in _SHELL_TOOLS or low in _EDIT_TOOLS or low in _WRITE_TOOLS or low in _READ_TOOLS or \
+        low in ("grep", "glob", "search_file_content", "ls", "list_directory")
+    if calls and own_shell and family in _GATE_CARRIED:
+        tool, args = calls[0]
+        carried = _GATE_CARRIED[family]
+        dropped = sorted(k for k, v in inp.items() if carried is not None and k not in carried and v not in (None, "",
+                                                                                                        False))
+    else:
+        tool, args, dropped = (_IMPERAL_TOOL.sub("", name) if _IMPERAL_TOOL.match(name) else name), dict(inp), []
+    clean_args = {k: _masked(v) for k, v in args.items()}
+    clean_input = {k: _masked(v) for k, v in inp.items()}
+    masked = any(clean_input.get(k) != inp.get(k) for k in inp if k in _EXECUTABLE)
+    out = {"tool": tool, "args": clean_args, "shell_tool": name, "input": clean_input}
+    if dropped:
+        out["dropped"] = dropped
+    if masked:
+        out["masked"] = True
+    return out
 
 
 def _decision(payload: dict, word: str, reason: str) -> dict:
@@ -1119,7 +1219,7 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
     level = local_level(payload)
     if level == 0 or _shell(payload) != "claude":
         return None
-    if gateway_knows("no_gate", ttl_s=NO_GATE_TTL_S):
+    if gateway_knows("no_gate", ttl_s=conf(gateway, "no_gate_ttl_s", NO_GATE_TTL_S)):
         return None
     door = getattr(gateway, "gate", None)
     if door is None:
@@ -1139,7 +1239,7 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
     call = gate_call(payload)
     if call is None:
         return _decision(payload, "ask", "Imperal: this call cannot be read for the check -- confirm it yourself.")
-    if len(json.dumps(call, ensure_ascii=False, default=str)) > GATE_ARGS_CHARS:
+    if len(json.dumps(call, ensure_ascii=False, default=str)) > conf(gateway, "gate_args_chars", GATE_ARGS_CHARS):
         # the door must judge exactly what will run: an allow for a shortened call would allow different bytes
         return _decision(payload, "ask", "Imperal: this call is too large for the kernel to check whole -- confirm it "
                                          "yourself.")
@@ -1172,6 +1272,11 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
             return _decision(payload, "deny", head + (why or "this call needs the person's confirmation") + ask)
         return _decision(payload, "ask", head + (why or "confirm this call"))
     if word == "allow":
+        if call.get("dropped") or call.get("masked"):
+            # the door judged a call whose executable part it could not see whole: the person confirms it
+            what = ", ".join(call.get("dropped") or []) or "a masked secret in it"
+            return _decision(payload, "ask", head + (why + " -- " if why else "") +
+                             f"the check could not see all of this call ({what}): confirm it yourself.")
         return None                                       # allow: the shell's own rules stay in force
     # an empty, unknown or malformed answer is no allow (security review 2026-12-05): the person is asked
     return _decision(payload, "ask", "Imperal: the kernel gave no clear decision for this call -- confirm it yourself.")
@@ -1299,7 +1404,7 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         spool.add_items(items)
         with contextlib.suppress(Exception):
             sync_moved_hosts(spool, items)      # a code map follows a commit made over ssh; never stops the hook
-        said = _inbox(payload, spool, gateway, every=INBOX_EVERY_S)
+        said = _inbox(payload, spool, gateway, every=conf(gateway, "inbox_every_s", INBOX_EVERY_S))
         notice = secret_notice(payload)
         if notice:
             add_told(spool, "notice", notice)
@@ -1342,6 +1447,7 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
             pass                       # a measure never stops a prompt
         st = spool.state()
         step = int(st.get("step") or 0) + 1
+        hook_chars = conf(gateway, "hook_frame_chars", HOOK_FRAME_CHARS)
 
         def _frame(items, memory, cid):
             body = {"session_id": sess, "step": step, "goal": str(st.get("goal") or _clean(prompt))[:4000],
@@ -1349,7 +1455,7 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
                     # the key of the folder the shell is in NOW (live 2026-11-13: the key an old `frame` call saved
                     # overrode the path, and the focus sat on a 14-day-old copy of the repository)
                     "repo_key": repo_key_at(where), "cwd": where, "repo_root": where,
-                    "session_repo": repo, "budget": HOOK_FRAME_CHARS,   # the kernel composes it to fit, far blocks first
+                    "session_repo": repo, "budget": hook_chars,   # the kernel composes it to fit, far blocks first
                     # frame pipeline F2: the hook's door asks the P0 block only (CORE + what waits on someone, < 1 s, no
                     # model call); the full frame is built in the background for the `frame` tool. An older gateway
                     # ignores the field and answers the full frame as before.
@@ -1378,13 +1484,13 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         spool.update(step=step, last_frame=frame_cache_entry(step, frame, where, "", [], sess,
                                                              str(ans.get("tier") or "full")))
         told = [t for t in (spool.state().get("told") or []) if t.get("kind") == "system"][-TOLD_MAX:]
-        if len(frame) > HOOK_FRAME_CHARS:
-            told.append({"kind": "frame_cut", "text": str(HOOK_FRAME_CHARS)})
+        if len(frame) > hook_chars:
+            told.append({"kind": "frame_cut", "text": str(hook_chars)})
         spool.update(told=told)
-        if len(frame) > HOOK_FRAME_CHARS:
+        if len(frame) > hook_chars:
             note = ("\n... (the rest of this frame is past your shell's context limit -- it is already paid and in "
                     "the vault: state_lens / recall open any part; call `frame` again only after you change something)")
-            frame = frame[: HOOK_FRAME_CHARS - len(note)] + note
+            frame = frame[: hook_chars - len(note)] + note
         return context_output(payload, frame) if frame.strip() else None
     if event == "stop":
         began = time.monotonic()
@@ -1432,7 +1538,7 @@ def _stop_checked(payload: dict, spool: "Spool", gateway, shell_session: str, be
         wait = _final_wait(began)
         body = {"session_id": sess, "final_text": sent_text, "step": int(st.get("step") or 0),
                 # the kernel's check ends by then (frame pipeline J: one deadline on every point)
-                "deadline_s": round(max(1.0, wait - FINAL_DEADLINE_MARGIN_S), 1),
+                "deadline_s": round(max(1.0, wait - conf(gateway, "final_deadline_margin_s", FINAL_DEADLINE_MARGIN_S)), 1),
                 "repo_key": str(st.get("repo_key") or ""), "session_repo": repo,
                 "tools": list(mcp_tool_names()), "given": str(st.get("given") or "")[:GIVEN_CHARS],
                 **({"told": bounded_told(st.get("told"))} if st.get("told") else {})}
@@ -1516,7 +1622,11 @@ class _Gateway:
 
     def gate(self, body: dict) -> dict:
         """The pre-call door (frame pipeline PG): {decision: allow|ask|deny, level, why}."""
-        return self._call("POST", "/v1/memory/frame/gate", body, timeout=GATE_TIMEOUT_S) or {}
+        return self._call("POST", "/v1/memory/frame/gate", body, timeout=conf(self, "gate_timeout_s", GATE_TIMEOUT_S)) or {}
+
+    def client_config(self) -> dict:
+        """The client settings the admin keeps (GET /v1/client/config); a short wait -- a hook never stalls on it."""
+        return self._call("GET", "/v1/client/config", timeout=3.0) or {}
 
     def pending(self, conversation: str) -> dict:
         """One queued message for this session (the gateway hands one per call) -- the queue ``imperal-mcp watch``

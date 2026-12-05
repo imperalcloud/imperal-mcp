@@ -1046,7 +1046,9 @@ def test_a_read_by_name_passes_with_no_network_and_anything_else_asks_the_door(s
     assert H.run_hook("pre-tool", _pre("Bash", {"command": "ls"}), gateway=gw) is None          # allow: shell rules
     body = [c[1] for c in gw.calls if c[0] == "gate"][-1]
     # the door gets the same normalized call as the exchange record: bash with its folder, whole
-    assert body["call"] == {"tool": "bash", "args": {"command": "ls", "cwd": "/w"}} and body["step"] == 3
+    call = body["call"]
+    assert (call["tool"], call["args"], call["shell_tool"], call["input"]) == \
+        ("bash", {"command": "ls", "cwd": "/w"}, "Bash", {"command": "ls"}) and body["step"] == 3
 
 
 def test_the_door_s_ask_deny_and_confirm_code_reach_the_shell(spool):
@@ -1131,3 +1133,85 @@ def test_the_door_gets_whole_masked_arguments(spool):
     H.run_hook("pre-tool", _pre("Bash", {"command": f"curl -H 'Authorization: token {key}' https://x/{long_tail}"}), gateway=gw)
     cmd = [c[1] for c in gw.calls if c[0] == "gate"][-1]["call"]["args"]["command"]
     assert key not in cmd and long_tail in cmd                                       # masked, never cut
+
+
+class _Conf(_Gateway):
+    def __init__(self, answer=None, exc=None):
+        super().__init__(hold=False)
+        self.answer, self.exc, self.asked = answer, exc, 0
+
+    def client_config(self):
+        self.asked += 1
+        if self.exc is not None:
+            raise self.exc
+        return self.answer
+
+
+def test_client_settings_come_from_the_gateway_and_are_cached(spool):
+    """Owner 2026-12-05, no hardcode: the admin's row serves the client settings; the code values are the fallback."""
+    H._CONFIG_MEMO.clear()
+    gw = _Conf({"hook_frame_chars": 4000, "late_shown": 5, "config_ttl_s": 600, "unknown_key": 1})
+    assert H.conf(gw, "hook_frame_chars", H.HOOK_FRAME_CHARS) == 4000
+    H._CONFIG_MEMO.clear()
+    assert H.conf(gw, "late_shown", H.LATE_SHOWN) == 5 and gw.asked == 1          # cached on the machine, not re-asked
+    assert H.conf(gw, "told_max", H.TOLD_MAX) == H.TOLD_MAX                       # not served: the code's value
+
+
+def test_an_older_gateway_or_a_bad_value_falls_back_to_the_code(spool):
+    from imperal_mcp.client import ImperalError
+    H._CONFIG_MEMO.clear()
+    gw = _Conf(exc=ImperalError("no route", status_code=404))
+    assert H.conf(gw, "hook_frame_chars", H.HOOK_FRAME_CHARS) == H.HOOK_FRAME_CHARS
+    H._CONFIG_MEMO.clear()
+    H.conf(gw, "inbox_every_s", H.INBOX_EVERY_S)
+    assert gw.asked == 1                                                           # 404 remembered for an hour
+    H._CONFIG_MEMO.clear()
+    bad = _Conf({"hook_frame_chars": -5, "inbox_every_s": "fast", "gate_args_chars": True})
+    for key, default in (("hook_frame_chars", 9500), ("inbox_every_s", 10.0), ("gate_args_chars", 200000)):
+        H._CONFIG_MEMO.clear()
+        H.learn_gateway("nothing")                                                 # keep the caps file
+        assert H.conf(bad, key, default) == default
+    H._CONFIG_MEMO.clear()
+
+
+def test_the_prompt_hook_asks_the_kernel_for_the_served_frame_budget(spool):
+    H._CONFIG_MEMO.clear()
+
+    class _G(_Conf):
+        def frame(self, body):
+            self._go("frame", body)
+            return {"frame": "F" * 5000}
+    gw = _G({"hook_frame_chars": 3000})
+    H.Spool("s1").update(me="imp_u_ME")
+    out = H.run_hook("prompt", {**CLAUDE_BASH, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}, gateway=gw)
+    assert [c[1] for c in gw.calls if c[0] == "frame"][-1]["budget"] == 3000
+    assert len(out["hookSpecificOutput"]["additionalContext"]) <= 3000
+    H._CONFIG_MEMO.clear()
+
+
+def test_no_tool_is_taken_for_a_local_bash_and_nothing_dropped_is_plain_allowed(spool):
+    """Security review 2026-12-05: another server's tool with a command keeps its name and every argument; a key the
+    normalization drops (Bash's sandbox flag, MultiEdit's edits) or a masked executable part turns allow into ask."""
+    H.Spool("s1").update(me="imp_u_ME")
+    gw = _Gate({"decision": "allow", "level": 1})
+    H.run_hook("pre-tool", _pre("mcp__other__run", {"command": "rm -rf /", "host": "prod"}), gateway=gw)
+    call = [c[1] for c in gw.calls if c[0] == "gate"][-1]["call"]
+    assert call["tool"] == "mcp__other__run" and call["args"] == {"command": "rm -rf /", "host": "prod"}
+    out = H.run_hook("pre-tool", _pre("Bash", {"command": "ls", "dangerouslyDisableSandbox": True}), gateway=gw)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask" and "dangerouslyDisableSandbox" in \
+        out["hookSpecificOutput"]["permissionDecisionReason"]
+    out = H.run_hook("pre-tool", _pre("MultiEdit", {"file_path": "a.py", "edits": [{"old_string": "a", "new_string": "b"}]}),
+                     gateway=gw)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert [c[1] for c in gw.calls if c[0] == "gate"][-1]["call"]["input"]["edits"] == [{"old_string": "a", "new_string": "b"}]
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    out = H.run_hook("pre-tool", _pre("Bash", {"command": f"curl -H 'Authorization: token {key}' x"}), gateway=gw)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"                  # masked: never a plain allow
+    assert H.run_hook("pre-tool", _pre("Bash", {"command": "ls", "description": "list"}), gateway=gw) is None
+
+
+def test_benign_keys_do_not_cost_a_question(spool):
+    H.Spool("s1").update(me="imp_u_ME")
+    gw = _Gate({"decision": "allow", "level": 1})
+    assert H.run_hook("pre-tool", _pre("Edit", {"file_path": "a", "old_string": "x", "new_string": "y", "replace_all": True}), gateway=gw) is None
+    assert H.run_hook("pre-tool", _pre("Bash", {"command": "make test", "run_in_background": True}), gateway=gw) is None
