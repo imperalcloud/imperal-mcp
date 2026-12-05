@@ -879,7 +879,8 @@ SEEN_IIDS_KEPT = 300     # the newest delivered item ids a spool remembers (a re
 _LETTER_HEAD = re.compile(r"^\[MESSAGE FROM ANOTHER AGENT -- [^,\]]+, conversation=(?P<conv>[A-Za-z0-9_:-]{1,120})")
 # the thread id only from the kernel's own header block -- its first line, then "(thread: id=...)" as the second; a
 # letter's body can never supply one (security review 2026-12-05)
-_LETTER_THREAD = re.compile(r"^\[MESSAGE FROM ANOTHER AGENT -- [^\n]*\]\n\(thread: id=(?P<id>[0-9a-f]{8,32})[;)]")
+_LETTER_THREAD = re.compile(r"^\[MESSAGE FROM ANOTHER AGENT -- [^\n]{1,900}? when it helps\.\]\n"
+                            r"\(thread: id=(?P<id>[0-9a-f]{8,32})[;)]")
 
 
 def letter_args(item: dict) -> dict:
@@ -892,8 +893,10 @@ def letter_args(item: dict) -> dict:
     head, thread = _LETTER_HEAD.match(text), _LETTER_THREAD.match(text)
     sender = origin.split(":", 1)[1] if ":" in origin and not origin.startswith("person:") else \
         (head.group("conv") if head else "")
+    structured = str(item.get("thread") or "")          # the channel's own field wins over any text
     out = {"origin": origin or ("peer:" + sender if sender else "peer"), "from": sender,
-           "iid": str(item.get("iid") or ""), "thread": thread.group("id") if thread else "",
+           "iid": str(item.get("iid") or ""),
+           "thread": structured if re.fullmatch(r"[0-9a-f]{8,32}", structured) else (thread.group("id") if thread else ""),
            "surface": str(item.get("surface") or "")}
     return {k: v for k, v in out.items() if v}
 
@@ -1259,11 +1262,17 @@ def _stop_checked(payload: dict, spool: "Spool", gateway, shell_session: str, be
             got = gateway.final(body, timeout=wait)
             if (got or {}).get("recorded") is True:
                 spool.update(final_records=True)     # this gateway records the step in the final: one call from now
-        said = letters.result(timeout=max(1.0, _final_wait(began) - 60.0)) if letters is not None else ""
-        if said:
-            return block_output(payload, said + "\n\nIt arrived while this turn ran: consider it before you finish.")
-        if (got or {}).get("hold") and str(got.get("reason") or "").strip():
-            return block_output(payload, str(got["reason"]))
+        said = ""
+        if letters is not None:
+            try:      # the inbox's own calls are short (4 s each); a failure or a timeout is "no letter", never a skip
+                said = letters.result(timeout=max(5.0, _final_wait(began) - 5.0)) or ""
+            except Exception:
+                said = ""
+        hold = str((got or {}).get("reason") or "").strip() if (got or {}).get("hold") else ""
+        if said or hold:   # both hold the turn; neither hides the other (security review 2026-12-05)
+            parts = ([hold] if hold else []) + \
+                ([said + "\n\nIt arrived while this turn ran: consider it before you finish."] if said else [])
+            return block_output(payload, "\n\n".join(parts))
         opened = [str(x) for x in (got or {}).get("open") or [] if str(x).strip()]
         # 2026-10-28: a name the answer gives that the code map does not find in the work's repos -- named, never held
         unfound = [str(x) for x in (got or {}).get("unfound") or [] if str(x).strip()]
