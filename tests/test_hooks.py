@@ -940,3 +940,20 @@ def test_a_late_finding_reaches_the_person_first_as_a_correction(spool):
     assert out["systemMessage"] == ('Imperal: correction to an earlier answer (step 4) -- "tests pass" -- the facts '
                                     'show 5 failed · proof: strict (release) · still open -- b')
     assert H.late_lines({}) == [] and H.late_lines({"late_findings": None}) == []
+
+
+def test_each_delivered_letter_reaches_the_kernel_with_its_sender_and_id(spool):
+    """Frame pipeline G4: one agent_message item per letter, sender and id from the channel (schema I origin + iid);
+    without origin the kernel header names the sender and the letter is a peer's, never the person's."""
+    H.Spool("s1").update(me="imp_u_ME")
+    head = "[MESSAGE FROM ANOTHER AGENT -- an agent, conversation=mcp-imp_u_X-abc. words]\n(thread: id=0123456789abcdef)\n"
+    gw = _AckInbox([{"text": head + "check this", "surface": "agent", "iid": "agent.9", "origin": "peer:mcp-imp_u_X-abc"},
+                    {"text": head + "and this", "surface": "agent"}])
+    H.run_hook("post-tool", CLAUDE_BASH, gateway=gw)
+    items = [i for i in H.Spool("s1").peek()[0] if i.get("tool") == "agent_message"]
+    assert len(items) == 2
+    a, b = items[0]["args"], items[1]["args"]
+    assert a["origin"] == "peer:mcp-imp_u_X-abc" and a["from"] == "mcp-imp_u_X-abc" and a["iid"] == "agent.9"
+    assert a["thread"] == "0123456789abcdef"
+    assert b["origin"] == "peer:mcp-imp_u_X-abc" and "iid" not in b
+    assert H.letter_args({"text": "hi", "origin": "person:telegram"})["origin"] == "person:telegram"
