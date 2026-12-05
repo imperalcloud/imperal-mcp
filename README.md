@@ -218,7 +218,8 @@ Keep `--with imperal-mcp[code]`: without it the code tools answer with what to i
 
 ### The loop
 
-1. **`frame`** - at the start and after each change. The kernel's step frame: the task and plan with what is proven,
+1. **`frame`** - the prompt hook puts the short frame (rules, task, plan truth, decision) in context every turn; call
+   the tool only when that frame says the step needs more, or no hook runs in your shell. The kernel's step frame: the task and plan with what is proven,
    the code around the focus from the exact graph, what the change reaches, the machines and repos, the path so far,
    and a **DECISION** section to act on first. With `imperal-mcp setup`, the shell's prompt hook puts it in context
    automatically.

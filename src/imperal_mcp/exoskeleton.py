@@ -766,8 +766,8 @@ IMPERAL - memory across sessions, a live code map, undo for every change and a f
 Prefer these tools to grep/cat/find for code and past work: they answer from the exact code graph and the user's
 memory, so you read less, miss fewer callers and make up no names.
 
-1. `frame` first - your task, what is proven and what is only claimed, replies you owe, the code around your focus.
-   A hook already put this turn's frame in your context? Act on it; no `frame` call until you change something.
+1. The short frame first: the hook already put it in your context this turn - act on it.
+   Call `frame` only when it says the step needs more, or no hook ran here - not after every change.
    Needs an account: `login` gives a link and a code to show the user, once.
 2. `task(goal, items)` - your plan; an item closes only by a proof the kernel saw (a diff, a check that exits 0, a
    sourced finding). One that waits or cannot finish: blocked or cancelled, blocked_on = what for.

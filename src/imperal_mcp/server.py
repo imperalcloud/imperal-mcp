@@ -414,8 +414,9 @@ def build_server(client: ImperalClient, workspace: str | None = None) -> FastMCP
     )
     async def frame(root: str | None = None, target: str | None = None) -> dict:
         """Your step frame from the Imperal kernel: the task and plan with what is proven and what is only claimed, the
-        code around your focus, what a change reaches, the machines and repos, your path so far. Call it at the
-        start and after each change. Costs credits; needs login."""
+        code around your focus, what a change reaches, the machines and repos, your path so far. The prompt hook already
+        puts the short frame in context every turn: call this only when that frame says the step needs more, or no
+        hook ran here. Costs credits; needs login."""
         return await _exo_call(exo.frame, root=root, target=target)
 
     @mcp.tool(title="Grep Text", annotations=ToolAnnotations(readOnlyHint=True))

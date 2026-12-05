@@ -1497,7 +1497,7 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         spool.update(told=told)
         if len(frame) > hook_chars:
             note = ("\n... (the rest of this frame is past your shell's context limit -- it is already paid and in "
-                    "the vault: state_lens / recall open any part; call `frame` again only after you change something)")
+                    "the vault: state_lens / recall open any part; call `frame` only when the step needs more of it)")
             frame = frame[: hook_chars - len(note)] + note
         return context_output(payload, frame) if frame.strip() else None
     if event == "stop":

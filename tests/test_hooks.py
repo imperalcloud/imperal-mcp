@@ -341,7 +341,9 @@ def test_a_hook_frame_fits_the_shell_s_context_limit_and_says_it_is_paid(spool):
 
 def test_the_protocol_says_a_hook_frame_needs_no_second_call():
     from imperal_mcp.exoskeleton import EXOSKELETON_INSTRUCTIONS as P
-    assert "already" in P and "until you change" in P
+    # the hook's short frame is the default; the tool only when the step needs more (owner 2026-12-05: Ignat's
+    # Claude called it after every change and read the whole frame each time)
+    assert "already" in P and "only when it says the" in P and "not after every change" in P
 
 
 def test_a_frame_refused_for_credits_keeps_the_step_s_memory_and_its_step(spool):
