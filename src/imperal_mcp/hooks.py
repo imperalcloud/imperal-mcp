@@ -495,61 +495,77 @@ _OWN_TOOLS = {"toolsearch": ("query",), "skill": ("skill",), "todowrite": (), "a
 _HARNESS_LINE = re.compile(r"^Shell cwd was reset to .*$\n?", re.M)
 
 
-def tool_items(payload: dict) -> list:
-    """A shell's tool call as the kernel's exchange items (``[]`` for imperal-mcp's own -- the server has them)."""
+def normalized_calls(payload: dict) -> list:
+    """A shell's tool call in the kernel's own words -- ``[(tool, args)]``, WHOLE (no argument is cut here): the one
+    normalization the exchange record and the pre-call door both read (frame pipeline PG, 2026-12-05: the door judges
+    the exact bytes that run; the record cuts for storage in exchange_item). [] for imperal-mcp's frame/task."""
     payload = normalize(payload)
     name = str(payload.get("tool_name") or "")
     if not name:
         return []
-    if _IMPERAL_TOOL.match(name):
-        # imperal-mcp's own call, with its answer (live 2026-10-25: kept only in the server's memory for a frame that
-        # never came, its names were called made up at the final) -- a frame or a task is no observation
-        tool = _IMPERAL_TOOL.sub("", name)
-        if tool in ("frame", "task"):
-            return []
-        inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-        text, ok = _text_of(_mcp_text(payload.get("tool_response")))
-        return [exchange_item(tool, inp, ok, text, text_limit=READ_CHARS)]
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    text, ok = _text_of(payload.get("tool_response"))
+    if _IMPERAL_TOOL.match(name):
+        tool = _IMPERAL_TOOL.sub("", name)
+        return [] if tool in ("frame", "task") else [(tool, dict(inp))]
     low = name.lower()
     path = str(inp.get("file_path") or inp.get("path") or inp.get("absolute_path") or inp.get("AbsolutePath") or "")
     if low == "apply_patch":
         patch = str(inp.get("input") or inp.get("patch") or "")
-        return [exchange_item("edit_file", {"path": p.strip(), "old_string": "", "new_string": ""}, ok, text)
-                for p in _PATCH_FILE.findall(patch)]
+        return [("edit_file", {"path": p.strip(), "old_string": "", "new_string": ""}) for p in _PATCH_FILE.findall(patch)]
     if low in _SHELL_TOOLS or (not path and _command(inp)):
         # with the folder the shell ran it in: a `git log` without its own cd is that folder's repository's (live
         # 2026-10-25: keyed "." in a folder of repositories, the new HEAD was dropped and WORLD kept the old one)
         cwd = str(inp.get("cwd") or inp.get("workdir") or payload.get("cwd") or "")
-        text = _HARNESS_LINE.sub("", text).strip("\n") if text else text
-        return [exchange_item("bash", {"command": _command(inp), **({"cwd": cwd} if cwd else {})}, ok, text,
-                              text_limit=OUTPUT_CHARS)]
+        return [("bash", {"command": _command(inp), **({"cwd": cwd} if cwd else {})})]
     if low in _EDIT_TOOLS:
-        return [exchange_item("edit_file", {"path": path, "old_string": str(inp.get("old_string") or ""),
-                                            "new_string": str(inp.get("new_string") or "")}, ok, text)]
+        return [("edit_file", {"path": path, "old_string": str(inp.get("old_string") or ""),
+                               "new_string": str(inp.get("new_string") or "")})]
     if low in _WRITE_TOOLS:
         body = str(inp.get("content") or "")
-        return [exchange_item("write_file", {"path": path, "content": body, "content_chars": len(body)}, ok, text)]
+        return [("write_file", {"path": path, "content": body, "content_chars": len(body)})]
     if low in _READ_TOOLS and path:
-        return [exchange_item("read_file", {"path": path, **read_span(payload.get("tool_response"))}, ok, text,
-                              text_limit=READ_CHARS)]
+        return [("read_file", {"path": path, **read_span(payload.get("tool_response"))})]
     if low in ("grep", "glob", "search_file_content", "ls", "list_directory"):
-        return [exchange_item("grep" if low != "glob" else "glob", {k: str(v) for k, v in inp.items()}, ok, text,
-                              text_limit=OUTPUT_CHARS)]
+        return [("grep" if low != "glob" else "glob", {k: str(v) for k, v in inp.items()})]
     if low in _WEB_TOOLS:
         # a web page, a search or a subagent's report IS what the agent then states (live 2026-11-13: every claim from
-        # WebSearch / WebFetch / a subagent was held "unseen" -- the kernel never got the text). Through the one door
-        # that scrubs secrets and personal data, like a command's output.
-        keep = {k: str(inp.get(k) or "")[:500] for k in _WEB_TOOLS[low] if inp.get(k)}
-        return [exchange_item(low, keep, ok, text, text_limit=OUTPUT_CHARS)]
+        # WebSearch / WebFetch / a subagent was held "unseen" -- the kernel never got the text)
+        return [(low, {k: str(inp.get(k) or "") for k in _WEB_TOOLS[low] if inp.get(k)})]
     if low in _OWN_TOOLS:
-        keep = {k: str(inp.get(k) or "")[:300] for k in _OWN_TOOLS[low] if inp.get(k)}
-        return [exchange_item(name, keep, ok, "")]
-    # any other tool (SendMessage, another MCP server's ...): its words and its answer through the one door that withholds
-    # secret files and masks secrets and personal data (spec I, 2026-11-15: a message sent to another session was a
-    # bare name, and the answer quoting it was "not shown")
-    return [exchange_item(name, {k: str(v)[:2000] for k, v in inp.items()}, ok, text, text_limit=OUTPUT_CHARS)]
+        return [(name, {k: str(inp.get(k) or "") for k in _OWN_TOOLS[low] if inp.get(k)})]
+    # any other tool (SendMessage, another MCP server's ...): its words, whole
+    return [(name, {k: (v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str))
+                    for k, v in inp.items()})]
+
+
+def tool_items(payload: dict) -> list:
+    """A shell's tool call as the kernel's exchange items (the normalization above; the one door exchange_item
+    withholds secret files, masks secrets and personal data and cuts for storage)."""
+    payload = normalize(payload)
+    calls = normalized_calls(payload)
+    if not calls:
+        return []
+    name = str(payload.get("tool_name") or "")
+    if _IMPERAL_TOOL.match(name):
+        # imperal-mcp's own call, with its answer (live 2026-10-25: kept only in the server's memory for a frame that
+        # never came, its names were called made up at the final)
+        text, ok = _text_of(_mcp_text(payload.get("tool_response")))
+        return [exchange_item(t, a, ok, text, text_limit=READ_CHARS) for t, a in calls]
+    text, ok = _text_of(payload.get("tool_response"))
+    out = []
+    for tool, args in calls:
+        if tool == "bash":
+            shown = _HARNESS_LINE.sub("", text).strip("\n") if text else text
+            out.append(exchange_item(tool, args, ok, shown, text_limit=OUTPUT_CHARS))
+        elif tool in ("edit_file", "write_file"):
+            out.append(exchange_item(tool, args, ok, text))
+        elif tool == "read_file":
+            out.append(exchange_item(tool, args, ok, text, text_limit=READ_CHARS))
+        elif tool in _OWN_TOOLS or tool.lower() in _OWN_TOOLS:
+            out.append(exchange_item(tool, args, ok, ""))
+        else:
+            out.append(exchange_item(tool, args, ok, text, text_limit=OUTPUT_CHARS))
+    return out
 
 
 def read_span(resp: Any) -> dict:
@@ -1049,29 +1065,46 @@ def _final_recording(spool: "Spool", gateway, body: dict, st: dict, wait: float)
 
 
 # ── the pre-call gate (frame pipeline PG) ──────────────────────────────────────────────────────────────────────────
-# The kernel stays the ONE judge of what a call does (effect_of / safety_level, 2026-12-05): this machine decides level
-# 0 only by tool NAME -- the shell's own read tools and imperal-mcp's tools the SDK contract marks "read". Everything
-# else (Bash, Edit, Write, WebFetch, Task, any other MCP tool) goes to the kernel's door.
-_SHELL_READ_TOOLS = {"read", "grep", "glob", "ls", "notebookread"}
+# The kernel stays the ONE judge of what a call does (effect_of / safety_level). This machine decides level 0 only from
+# the SDK's tool contract: a call whose normalized tool the contract marks "read" (the shell's reads map to read_file /
+# grep / glob; imperal-mcp's own tools by their contract names). No list of names here (owner 2026-12-05: no hardcode).
 GATE_TIMEOUT_S = 6.0
 GATE_ARGS_CHARS = 200_000     # the call is sent whole; past this the person confirms it (an allow is for exact bytes)
 NO_GATE_TTL_S = 3600.0        # "this gateway has no door" is asked again after an hour (a door deployed later is found)
 
 
-def _contract_reads() -> frozenset:
+def _contract_reads(shell: str) -> frozenset:
     try:
         from imperal_sdk.tool_contract import names_by_effect
-        return frozenset(names_by_effect("read", "mcp"))
+        return frozenset(names_by_effect("read", shell))
     except Exception:
         return frozenset()
 
 
 def local_level(payload: dict) -> int | None:
-    """0 for a read by its tool name (no parsing, no second judge); None = the kernel decides."""
+    """0 when every normalized call is one the SDK contract marks read; None = the kernel decides."""
     name = str(payload.get("tool_name") or "")
-    if _IMPERAL_TOOL.match(name):
-        return 0 if _IMPERAL_TOOL.sub("", name) in _contract_reads() else None
-    return 0 if name.lower() in _SHELL_READ_TOOLS else None
+    calls = normalized_calls(payload)
+    if not calls:
+        return 0 if _IMPERAL_TOOL.match(name) else None          # imperal-mcp's frame / task: bookkeeping
+    reads = _contract_reads("mcp") if _IMPERAL_TOOL.match(name) else _contract_reads("webbee")
+    return 0 if all(tool in reads for tool, _args in calls) else None
+
+
+def gate_call(payload: dict) -> dict | None:
+    """The call as the door judges it: the same normalization as the exchange record, whole, secrets masked (the mask
+    is deterministic, so a CONFIRM's sha of the call is stable). None when the call has no normalized form."""
+    calls = normalized_calls(payload)
+    if not calls:
+        return None
+    tool, args = calls[0] if len(calls) == 1 else ("apply_patch", {"edits": [a for _t, a in calls]})
+    try:
+        from imperal_sdk.secret_mask import scrub_secrets
+    except Exception:
+        def scrub_secrets(t):
+            return t
+    clean = {k: scrub_secrets(v) if isinstance(v, str) else v for k, v in args.items()}
+    return {"tool": tool, "args": clean}
 
 
 def _decision(payload: dict, word: str, reason: str) -> dict:
@@ -1103,16 +1136,15 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
     if not me:   # who the session is cannot be told: the door cannot be asked -- the person is (never fail-open)
         return _decision(payload, "ask", "Imperal: the session cannot be identified to check this call -- confirm it "
                                          "yourself.")
-    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    args = {str(k): v if isinstance(v, (str, int, float, bool)) or v is None else json.dumps(v, ensure_ascii=False,
-                                                                                            default=str)
-            for k, v in inp.items()}
-    if len(json.dumps(args, ensure_ascii=False, default=str)) > GATE_ARGS_CHARS:
+    call = gate_call(payload)
+    if call is None:
+        return _decision(payload, "ask", "Imperal: this call cannot be read for the check -- confirm it yourself.")
+    if len(json.dumps(call, ensure_ascii=False, default=str)) > GATE_ARGS_CHARS:
         # the door must judge exactly what will run: an allow for a shortened call would allow different bytes
         return _decision(payload, "ask", "Imperal: this call is too large for the kernel to check whole -- confirm it "
                                          "yourself.")
     body = {"session_id": mcp_session(me, str(payload.get("session_id") or "default")), "step": int(st.get("step") or 0),
-            "call": {"tool": str(payload.get("tool_name") or ""), "args": args},
+            "call": call,
             # the session's pinned repository: the session state (proof mode, grants) lives in that project
             "session_repo": pinned_repo(spool, os.path.realpath(str(payload.get("cwd") or os.getcwd())))}
     try:

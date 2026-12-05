@@ -1045,7 +1045,8 @@ def test_a_read_by_name_passes_with_no_network_and_anything_else_asks_the_door(s
     assert gw.calls == []
     assert H.run_hook("pre-tool", _pre("Bash", {"command": "ls"}), gateway=gw) is None          # allow: shell rules
     body = [c[1] for c in gw.calls if c[0] == "gate"][-1]
-    assert body["call"] == {"tool": "Bash", "args": {"command": "ls"}} and body["step"] == 3
+    # the door gets the same normalized call as the exchange record: bash with its folder, whole
+    assert body["call"] == {"tool": "bash", "args": {"command": "ls", "cwd": "/w"}} and body["step"] == 3
 
 
 def test_the_door_s_ask_deny_and_confirm_code_reach_the_shell(spool):
@@ -1110,3 +1111,23 @@ def test_no_gate_is_forgotten_after_its_ttl(spool, monkeypatch):
     real = H.time.time
     monkeypatch.setattr(H.time, "time", lambda: real() + H.NO_GATE_TTL_S + 5)
     assert not H.gateway_knows("no_gate", ttl_s=H.NO_GATE_TTL_S)
+
+
+def test_level_zero_comes_from_the_sdk_contract_not_a_list(spool):
+    """Owner 2026-12-05, no hardcode: a call is a read here only when its normalized tool is one the contract marks read."""
+    assert H.local_level(_pre("Read", {"file_path": "/w/a.py"})) == 0                 # read_file
+    assert H.local_level(_pre("Glob", {"pattern": "*.py"})) == 0                      # glob
+    assert H.local_level(_pre("mcp__imperal__read_symbol", {"path": "a", "name": "f"})) == 0
+    assert H.local_level(_pre("mcp__imperal__run_write_tool", {"app_id": "x"})) is None
+    assert H.local_level(_pre("Edit", {"file_path": "a", "old_string": "x", "new_string": "y"})) is None
+    assert H.local_level(_pre("Bash", {"command": "ls"})) is None                     # the kernel reads commands
+
+
+def test_the_door_gets_whole_masked_arguments(spool):
+    H.Spool("s1").update(me="imp_u_ME")
+    gw = _Gate({"decision": "allow"})
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    long_tail = "x" * 9000
+    H.run_hook("pre-tool", _pre("Bash", {"command": f"curl -H 'Authorization: token {key}' https://x/{long_tail}"}), gateway=gw)
+    cmd = [c[1] for c in gw.calls if c[0] == "gate"][-1]["call"]["args"]["command"]
+    assert key not in cmd and long_tail in cmd                                       # masked, never cut
