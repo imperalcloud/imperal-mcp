@@ -730,6 +730,23 @@ def frame_cache_entry(step: int, text: str, where: str, target: str | None = "",
             "target": str(target or ""), "tool_groups": list(groups or []), "session": str(session or "")}
 
 
+_PROOF_ORDER = {"fast": 0, "normal": 1, "strict": 2}
+
+
+def proof_line(final: dict) -> str:
+    """The proof mode the person should see (frame pipeline G3 + J: ``proof_mode`` / ``proof_reason`` in the
+    /frame/final answer): shown only when it is above the admin's floor (``proof_floor``) -- a mode at the floor is
+    the normal case and stays quiet on every answer. "" when the kernel sends no mode (an older kernel)."""
+    mode = str(final.get("proof_mode") or "").strip().lower()
+    if mode not in _PROOF_ORDER:
+        return ""
+    floor = str(final.get("proof_floor") or "").strip().lower()
+    if _PROOF_ORDER[mode] <= _PROOF_ORDER.get(floor, 0 if not floor else 99):
+        return ""
+    reason = " ".join(str(final.get("proof_reason") or "").split())[:80]
+    return f"proof: {mode}" + (f" ({reason})" if reason else "")
+
+
 def secret_notice(payload: dict) -> str:
     """One line when a tool's output that already reached the model holds secret-looking values (spec v1 slice T: the
     output is masked on its way to the kernel, but a shell's own tool output cannot be rewritten by a hook -- so it is
@@ -1109,7 +1126,9 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         unfound = [str(x) for x in (got or {}).get("unfound") or [] if str(x).strip()]
         # what the answer says that the kernel's facts do not show -- beside the answer, never a hold (spec II)
         marked = [str(x) for x in (got or {}).get("marks") or [] if str(x).strip()]
-        said = (["still open -- " + "; ".join(o[:160] for o in opened[:8])] if opened else []) + \
+        proof = proof_line(got or {})
+        said = ([proof] if proof else []) + \
+            (["still open -- " + "; ".join(o[:160] for o in opened[:8])] if opened else []) + \
             (["not in the code -- " + ", ".join(f"`{n[:80]}`" for n in unfound[:6])] if unfound else []) + \
             (["not shown by what ran -- " + "; ".join(m[:200] for m in marked[:6])] if marked else [])
         if said and _shell(payload) in ("claude", "gemini"):   # past the holds: what is open is named (I6)

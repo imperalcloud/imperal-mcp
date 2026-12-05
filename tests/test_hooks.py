@@ -804,3 +804,25 @@ def test_the_hook_asks_the_gateway_with_ack_and_its_reader():
     from urllib.parse import parse_qs
     q = parse_qs(H.reader_query(H.hook_reader()))
     assert q["ack"] == ["1"] and q["reader"][0].startswith("hook:")
+
+
+def test_the_proof_mode_is_shown_only_above_the_floor():
+    """Frame pipeline G3/J: the person sees the proof mode when the Guide raised it above the admin's floor."""
+    assert H.proof_line({"proof_mode": "strict", "proof_reason": "the Guide: release", "proof_floor": "normal"}) == \
+        "proof: strict (the Guide: release)"
+    assert H.proof_line({"proof_mode": "normal", "proof_floor": "normal"}) == ""
+    assert H.proof_line({"proof_mode": "normal", "proof_floor": "fast"}) == "proof: normal"
+    assert H.proof_line({"proof_mode": "fast"}) == ""                       # no floor sent: fast stays quiet
+    assert H.proof_line({"proof_mode": "strict"}) == "proof: strict"        # no floor sent: above fast is shown
+    assert H.proof_line({}) == "" and H.proof_line({"proof_mode": "weird"}) == ""
+
+
+def test_the_stop_hook_puts_the_raised_mode_first(spool):
+    class _Proof(_Gateway):
+        def final(self, body, timeout=None):
+            self._go("final", body)
+            return {"hold": False, "open": ["b"], "proof_mode": "strict", "proof_reason": "release",
+                    "proof_floor": "normal"}
+    out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"},
+                     gateway=_Proof(hold=False))
+    assert out == {"systemMessage": "Imperal: proof: strict (release) · still open -- b"}
