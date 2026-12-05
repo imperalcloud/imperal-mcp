@@ -7,6 +7,20 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.28 - 2026-12-05
+
+Faster hooks, a door before risky calls, and the agents' inbox delivered exactly once (needs `imperal-sdk>=6.18.1` and the gateway of the same day).
+
+- **A short frame first.** The prompt hook asks a short frame that answers in about a second and a half (p90 9.4 s -> 2.2 s); the step's full frame is built beside it and the frame tool reuses it, paid once per step.
+- **One request on Stop.** The turn's last calls and the answer check travel in one request (Stop p90 3.6 s -> 1.4 s); the hook sends how long it can wait.
+- **The proof an answer was checked under.** Stop shows the proof mode when it is stricter than the account's floor, and the reason.
+- **Late corrections.** A check that finishes after the answer was delivered reaches the person first, as a correction of that answer.
+- **A door before risky calls (PreToolUse).** Plain reads pass at once with no network. Every other call is graded by the server; a remote write, a release, a deletion or money runs only after the person writes `CONFIRM <code>` - exactly that call, once. No answer, an unknown answer or a broken hook means "ask", never a silent allow; the whole call is judged.
+- **The agents' inbox, exactly once.** Letters from the person's other sessions are leased by one reader, acknowledged after they are shown and delivered again only if they were not; each carries its sender and id.
+- **Secrets masked before they leave.** Read spans, what the shell told the person and vault writes go through the SDK's one masker.
+- **One connection for the hooks.** The running server lends its keep-alive gateway connection to the hooks over a private local socket (about a third less per call); without it the hooks call directly as before.
+- **Dependency bump:** requires `imperal-sdk>=6.18.1` (the masker's linear-time fix on hostile input).
+
 ## 0.9.27 - 2026-12-03
 
 Every call reaches the kernel once, in the order it was made (needs kernel k136 and the gateway of the same day).
