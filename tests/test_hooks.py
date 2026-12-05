@@ -826,3 +826,40 @@ def test_the_stop_hook_puts_the_raised_mode_first(spool):
     out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"},
                      gateway=_Proof(hold=False))
     assert out == {"systemMessage": "Imperal: proof: strict (release) · still open -- b"}
+
+
+def test_a_claude_read_carries_its_span_so_the_kernel_numbers_it():
+    """Frame pipeline T: Claude Code's Read is unnumbered; its span goes as offset / limit / total_lines."""
+    payload = {**CLAUDE_BASH, "tool_name": "Read", "tool_input": {"file_path": "/w/a.py"},
+               "tool_response": {"type": "text", "file": {"filePath": "/w/a.py", "content": "x = 1\ny = 2",
+                                                          "numLines": 2, "startLine": 120, "totalLines": 900}}}
+    item = H.tool_items(payload)[0]
+    assert item["tool"] == "read_file"
+    assert {k: item["args"].get(k) for k in ("offset", "limit", "total_lines")} == \
+        {"offset": "120", "limit": "2", "total_lines": "900"}            # every exchange arg travels as text
+    assert H.read_span({"stdout": "x"}) == {} and H.read_span(None) == {}
+
+
+def test_told_carries_the_frame_cut_the_notices_and_what_the_person_saw(spool):
+    """Frame pipeline T3: what the client showed beyond the kernel's own frame reaches the next final."""
+    class _Told(_Gateway):
+        def frame(self, body):
+            self._go("frame", body)
+            return {"frame": "F" * (H.HOOK_FRAME_CHARS + 50)}
+
+        def final(self, body, timeout=None):
+            self._go("final", body)
+            return {"hold": False, "open": ["b"]}
+    gw = _Told()
+    H.Spool("s1").update(me="imp_u_ME")
+    H.run_hook("prompt", {**CLAUDE_BASH, "hook_event_name": "UserPromptSubmit", "prompt": "fix it"}, gateway=gw)
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n-----END OPENSSH PRIVATE KEY-----"
+    H.run_hook("post-tool", {**CLAUDE_BASH, "tool_response": {"stdout": key, "stderr": "", "exit_code": 0}}, gateway=gw)
+    out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"}, gateway=gw)
+    told = [c[1] for c in gw.calls if c[0] == "final"][-1]["told"]
+    assert {"kind": "frame_cut", "text": str(H.HOOK_FRAME_CHARS)} in told
+    assert any(t["kind"] == "notice" and "SECRET NOTICE" in t["text"] for t in told)
+    assert all(len(t["text"]) <= H.TOLD_CHARS for t in told)
+    # the person's line of this stop rides the NEXT final
+    assert out["systemMessage"].startswith("Imperal:")
+    assert H.Spool("s1").state()["told"] == [{"kind": "system", "text": out["systemMessage"][:H.TOLD_CHARS]}]

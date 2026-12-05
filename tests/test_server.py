@@ -605,3 +605,12 @@ async def test_message_session_forwards_optional_thread_fields(tmp_path):
         "about": "k89-k93 review",
         "expects": "answer",
     }
+
+
+def test_vault_writes_leave_the_machine_with_secrets_masked():
+    """Spec v1 T4, client side: message_session / remember_fact / save_repo_note text is masked before it is sent."""
+    from imperal_mcp.server import _vault_safe
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    out = _vault_safe(f"the token is {key} for the deploy")
+    assert key not in out and "redacted" in out and "for the deploy" in out
+    assert _vault_safe("plain words stay") == "plain words stay"

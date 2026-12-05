@@ -531,7 +531,8 @@ def tool_items(payload: dict) -> list:
         body = str(inp.get("content") or "")
         return [exchange_item("write_file", {"path": path, "content": body, "content_chars": len(body)}, ok, text)]
     if low in _READ_TOOLS and path:
-        return [exchange_item("read_file", {"path": path}, ok, text, text_limit=READ_CHARS)]
+        return [exchange_item("read_file", {"path": path, **read_span(payload.get("tool_response"))}, ok, text,
+                              text_limit=READ_CHARS)]
     if low in ("grep", "glob", "search_file_content", "ls", "list_directory"):
         return [exchange_item("grep" if low != "glob" else "glob", {k: str(v) for k, v in inp.items()}, ok, text,
                               text_limit=OUTPUT_CHARS)]
@@ -548,6 +549,22 @@ def tool_items(payload: dict) -> list:
     # secret files and masks secrets and personal data (spec I, 2026-11-15: a message sent to another session was a
     # bare name, and the answer quoting it was "not shown")
     return [exchange_item(name, {k: str(v)[:2000] for k, v in inp.items()}, ok, text, text_limit=OUTPUT_CHARS)]
+
+
+def read_span(resp: Any) -> dict:
+    """Where an unnumbered read sits in its file (frame pipeline T): Claude Code's Read answers {file: {content,
+    startLine, numLines, totalLines}} with the lines unnumbered -- sent as offset / limit / total_lines (the names
+    read_symbol and Webbee use), the kernel numbers the lines itself and keeps exact spans, so a claim about the middle
+    of a long read can be checked (live 2026-12-04: such reads were kept as head + tail digests). {} when unknown."""
+    f = resp.get("file") if isinstance(resp, dict) else None
+    if not isinstance(f, dict):
+        return {}
+    out = {}
+    for src, dst in (("startLine", "offset"), ("numLines", "limit"), ("totalLines", "total_lines")):
+        v = f.get(src)
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            out[dst] = v
+    return out
 
 
 def last_answer(payload: dict) -> str:
@@ -717,6 +734,26 @@ def _clean(text: str) -> str:
     from imperal_sdk.secret_mask import scrub_secrets
     from .mask import defensive_scrub
     return str(scrub_secrets(str(defensive_scrub(str(text or "")))))
+
+
+TOLD_MAX, TOLD_CHARS = 20, 400     # frame pipeline T3: what the client showed beyond the kernel's own frame
+
+
+def add_told(spool: "Spool", kind: str, text: str) -> None:
+    told = list(spool.state().get("told") or [])
+    told.append({"kind": kind, "text": str(text or "")[:TOLD_CHARS]})
+    spool.update(told=told[-TOLD_MAX:])
+
+
+def bounded_told(told: Any) -> list:
+    """``told`` for /frame/final: [{kind: frame_cut|notice|system, text}], at most TOLD_MAX x TOLD_CHARS. frame_cut's
+    text is the character index where the hook cut the frame -- the kernel marks the lines past it as not seen by the
+    model, so a claim resting only on them is "could not check", never "not proven"."""
+    out = []
+    for t in told or []:
+        if isinstance(t, dict) and t.get("kind") in ("frame_cut", "notice", "system"):
+            out.append({"kind": t["kind"], "text": str(t.get("text") or "")[:TOLD_CHARS]})
+    return out[-TOLD_MAX:]
 
 
 FRAME_CACHE_CHARS = 60_000      # a cached frame kept in the spool state (the frame tool's own are not cut by the hook)
@@ -1016,6 +1053,8 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
             sync_moved_hosts(spool, items)      # a code map follows a commit made over ssh; never stops the hook
         said = _inbox(payload, spool, gateway, every=INBOX_EVERY_S)
         notice = secret_notice(payload)
+        if notice:
+            add_told(spool, "notice", notice)
         said = "\n\n".join(t for t in (notice, said) if t)
         return context_output(payload, said) if said else None
     if event == "session-start":
@@ -1083,6 +1122,10 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
             return context_output(payload, str(ans.get("content") or "the frame was not charged"))
         frame = str(ans.get("frame") or ans.get("content") or "")
         spool.update(step=step, last_frame=frame_cache_entry(step, frame, where, "", [], sess))
+        told = [t for t in (spool.state().get("told") or []) if t.get("kind") == "system"][-TOLD_MAX:]
+        if len(frame) > HOOK_FRAME_CHARS:
+            told.append({"kind": "frame_cut", "text": str(HOOK_FRAME_CHARS)})
+        spool.update(told=told)
         if len(frame) > HOOK_FRAME_CHARS:
             note = ("\n... (the rest of this frame is past your shell's context limit -- it is already paid and in "
                     "the vault: state_lens / recall open any part; call `frame` again only after you change something)")
@@ -1117,7 +1160,8 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         sent_text = _clean(final)[:20000]
         got = gateway.final({"session_id": sess, "final_text": sent_text, "step": int(st.get("step") or 0),
                              "repo_key": str(st.get("repo_key") or ""), "session_repo": repo,
-                             "tools": list(mcp_tool_names()), "given": str(st.get("given") or "")[:GIVEN_CHARS]},
+                             "tools": list(mcp_tool_names()), "given": str(st.get("given") or "")[:GIVEN_CHARS],
+                             **({"told": bounded_told(st.get("told"))} if st.get("told") else {})},
                             timeout=_final_wait(began))
         if (got or {}).get("hold") and str(got.get("reason") or "").strip():
             return block_output(payload, str(got["reason"]))
@@ -1132,7 +1176,10 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
             (["not in the code -- " + ", ".join(f"`{n[:80]}`" for n in unfound[:6])] if unfound else []) + \
             (["not shown by what ran -- " + "; ".join(m[:200] for m in marked[:6])] if marked else [])
         if said and _shell(payload) in ("claude", "gemini"):   # past the holds: what is open is named (I6)
-            return {"systemMessage": "Imperal: " + " · ".join(said)}
+            shown = "Imperal: " + " · ".join(said)
+            spool.update(told=[{"kind": "system", "text": shown[:TOLD_CHARS]}])   # what the person saw: next final
+            return {"systemMessage": shown}
+        spool.update(told=[])
         return None
     return None
 

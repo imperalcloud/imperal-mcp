@@ -262,6 +262,17 @@ async def run_write_tool_logic(client, ctx, app_id, function, args, autopilot) -
 LIVE_SESSIONS_CHARS = 6000   # live_sessions' overview bound; the field test's answer was 13 500 characters
 _LIST_TOOLS = frozenset({"impact_of_change", "graph_slice", "orient", "search_code", "grep_code", "contract_slice"})
 
+def _vault_safe(text: str) -> str:
+    """What is written into the user's vault and other agents' frames leaves this machine with secrets masked (frame
+    pipeline spec v1 slice T4, client side; the kernel masks again for every client) -- the same imperal_sdk rules as
+    the hooks' own outbound text. A failure to mask never blocks the write's own check: the text goes as given."""
+    try:
+        from imperal_sdk.secret_mask import scrub_secrets
+        return str(scrub_secrets(str(text or "")))
+    except Exception:
+        return str(text or "")
+
+
 def _on(target: str | None, connection_id: str | None) -> str | None:
     """The contract's ``connection_id`` (a server connection) is the target ``ssh:<id>`` of this shell."""
     return target or (f"ssh:{connection_id}" if connection_id else None)
@@ -463,7 +474,7 @@ def build_server(client: ImperalClient, workspace: str | None = None) -> FastMCP
         do not both do it. It arrives as an agent's words, never the user's, so it approves nothing. The reply shows
         up in your frame. Optional thread fields: reply_to (message/thread id), about (short topic), expects ('answer' |
         'check' | '')."""
-        args: dict = {"conversation": conversation, "text": text}
+        args: dict = {"conversation": conversation, "text": _vault_safe(text)}
         if reply_to:
             args["reply_to"] = reply_to
         if about:
@@ -603,7 +614,7 @@ def build_server(client: ImperalClient, workspace: str | None = None) -> FastMCP
                              f"'{scope}'. A fact about one project or repository: save_repo_note(note, root=<it>) keeps "
                              "it with that repository"}
         payload: dict[str, Any] = {
-            "fact": fact,
+            "fact": _vault_safe(fact),
             "category": category,
             "tags": tags or [],
         }
@@ -640,7 +651,7 @@ def build_server(client: ImperalClient, workspace: str | None = None) -> FastMCP
                 "memory-index",
                 "add_note",
                 {
-                    "note": note,
+                    "note": _vault_safe(note),
                     "repo": repo_name,
                     "citations": citations or [],
                 },
