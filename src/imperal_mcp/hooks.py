@@ -769,6 +769,25 @@ def frame_cache_entry(step: int, text: str, where: str, target: str | None = "",
             "tier": str(tier or "full")}
 
 
+LATE_SHOWN = 3      # late findings shown in one line (the kernel keeps the newest 3 and folds the rest)
+
+
+def late_lines(final: dict) -> list:
+    """What the after-delivery judge found in an EARLIER answer (frame pipeline J6: ``late_findings`` [{for_step,
+    line}] in this /frame/final answer) -- shown to the person first, as a correction: they already read that answer,
+    so the correction must reach them, not only the agent's next frame. [] when there are none (or an older kernel)."""
+    out = []
+    for f in (final.get("late_findings") or [])[:LATE_SHOWN]:
+        if not isinstance(f, dict):
+            continue
+        line = " ".join(str(f.get("line") or "").split())[:240]
+        if line:
+            step = f.get("for_step")
+            where = f" (step {step})" if isinstance(step, int) and not isinstance(step, bool) else ""
+            out.append(f"correction to an earlier answer{where} -- {line}")
+    return out
+
+
 _PROOF_ORDER = {"fast": 0, "normal": 1, "strict": 2}
 
 
@@ -1183,7 +1202,8 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         # what the answer says that the kernel's facts do not show -- beside the answer, never a hold (spec II)
         marked = [str(x) for x in (got or {}).get("marks") or [] if str(x).strip()]
         proof = proof_line(got or {})
-        said = ([proof] if proof else []) + \
+        late = late_lines(got or {})
+        said = late + ([proof] if proof else []) + \
             (["still open -- " + "; ".join(o[:160] for o in opened[:8])] if opened else []) + \
             (["not in the code -- " + ", ".join(f"`{n[:80]}`" for n in unfound[:6])] if unfound else []) + \
             (["not shown by what ran -- " + "; ".join(m[:200] for m in marked[:6])] if marked else [])

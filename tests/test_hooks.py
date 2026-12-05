@@ -925,3 +925,18 @@ def test_the_frame_tool_passes_a_pending_full_frame_on_and_caches_only_a_full_on
     cloud3 = _Cloud({"/v1/auth/me": {"imperal_id": "imp_u_ME"}, "/v1/memory/frame": stale})
     ExoskeletonRuntime(workspace=str(ws), client=cloud3).frame()
     assert "last_frame" not in H.Spool("s1").state()
+
+
+def test_a_late_finding_reaches_the_person_first_as_a_correction(spool):
+    """Frame pipeline J6: the after-delivery judge's finding about an earlier answer is printed first."""
+    class _Late(_Gateway):
+        def final(self, body, timeout=None):
+            self._go("final", body)
+            return {"hold": False, "open": ["b"], "late_findings": [
+                {"for_step": 4, "line": "\"tests pass\" -- the facts show 5 failed"}, {"line": "  "}, "junk"],
+                "proof_mode": "strict", "proof_floor": "normal", "proof_reason": "release"}
+    out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"},
+                     gateway=_Late(hold=False))
+    assert out["systemMessage"] == ('Imperal: correction to an earlier answer (step 4) -- "tests pass" -- the facts '
+                                    'show 5 failed · proof: strict (release) · still open -- b')
+    assert H.late_lines({}) == [] and H.late_lines({"late_findings": None}) == []
