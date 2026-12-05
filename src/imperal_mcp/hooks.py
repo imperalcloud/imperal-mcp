@@ -1112,7 +1112,9 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
         return _decision(payload, "ask", "Imperal: this call is too large for the kernel to check whole -- confirm it "
                                          "yourself.")
     body = {"session_id": mcp_session(me, str(payload.get("session_id") or "default")), "step": int(st.get("step") or 0),
-            "call": {"tool": str(payload.get("tool_name") or ""), "args": args}}
+            "call": {"tool": str(payload.get("tool_name") or ""), "args": args},
+            # the session's pinned repository: the session state (proof mode, grants) lives in that project
+            "session_repo": pinned_repo(spool, os.path.realpath(str(payload.get("cwd") or os.getcwd())))}
     try:
         got = door(body)
     except Exception as exc:
@@ -1134,8 +1136,8 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
         if code and re.fullmatch(r"[A-Za-z0-9]{4,12}", code):
             # TWO-STEP (level >= 2): only the person's NEXT message "CONFIRM <code>" allows exactly this call, once --
             # the shell's own yes is not taken as their confirmation in a mode that approves by itself
-            return _decision(payload, "deny", head + (why or "this call needs the person's confirmation") +
-                             f" -- ask the person to write: CONFIRM {code}")
+            ask = "" if f"CONFIRM {code}" in why else f" -- ask the person to write: CONFIRM {code}"
+            return _decision(payload, "deny", head + (why or "this call needs the person's confirmation") + ask)
         return _decision(payload, "ask", head + (why or "confirm this call"))
     if word == "allow":
         return None                                       # allow: the shell's own rules stay in force
