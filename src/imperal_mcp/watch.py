@@ -199,11 +199,16 @@ def orphaned(*, ppid: Callable[[], int] = os.getppid, stream: TextIO | None = No
         return False
 
 
+class WatchReplaced(RuntimeError):
+    """The install this watch runs from is gone: the process must be started again from the new one."""
+
+
 async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: bool = False,
                 sleep: Callable[[float], Any] = asyncio.sleep, clock: Callable[[], float] = time.monotonic,
                 keep: Callable[[dict], str] = lambda item: "", until_message: bool = False,
                 heartbeat: Callable[[], Any] | None = None, ack: Callable[[dict], Any] | None = None,
-                renew_every: Callable[[], float] = lambda: HEARTBEAT_S) -> int:
+                renew_every: Callable[[], float] = lambda: HEARTBEAT_S,
+                replaced: Callable[[], bool] = lambda: not os.path.exists(__file__)) -> int:
     """Drain the session's queue forever (or once, or ``until_message``: up to the first letter, then exit -- one
     notification, no idle re-arms): every item becomes one line on ``out``, flushed. ``fetch`` is an async call
     returning the gateway's ``{"items": [...]}``. A failure is said once (when it changes), on ONE line, and backed off;
@@ -211,11 +216,20 @@ async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: boo
     and returns where (``keep_whole``). ``heartbeat`` (sync or async) runs before every poll: it renews the lease and
     answers False when the watch is orphaned -- the watch then stops BEFORE it drains anything. ``ack`` (inbox schema I
     v1) is called for every item with an ``iid`` AFTER its line is out; a redelivered item already shown is acked
-    again, never shown twice. Returns the lines written."""
+    again, never shown twice. ``replaced`` answers True once this install's own files are gone (a reinstall moved
+    the package, e.g. onto another Python): the watch then says so on ONE line and raises ``WatchReplaced`` instead of
+    retrying a dead install forever (live 2026-12-05, twice: the monitor looped on errors until a person noticed).
+    Returns the lines written."""
     written, failures, last_error, last_seen = 0, 0, "", clock()
     shown: set = set()
     held_by_said = ""
+    def _gone(why: str) -> WatchReplaced:
+        print(f"imperal-mcp watch: this install was replaced ({why}) -- start the watch again", file=out, flush=True)
+        return WatchReplaced(why)
+
     while True:
+        if replaced():
+            raise _gone("its files are gone")
         if heartbeat is not None:
             alive = heartbeat()
             if asyncio.iscoroutine(alive):
@@ -232,6 +246,8 @@ async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: boo
                       file=out, flush=True)
             held_by_said = holder
         except Exception as exc:  # noqa: BLE001 -- a watch never dies on a blip; it says why, once
+            if isinstance(exc, ImportError) or replaced():   # not a blip: the code itself is gone, a retry never heals
+                raise _gone(_plain(f"{type(exc).__name__}: {str(exc)[:200]}")) from exc
             items, failures = [], failures + 1
             why = _plain(f"{type(exc).__name__}: {str(exc)[:200]}")      # one line: an HTML 502 page is many
             if why != last_error:
@@ -337,4 +353,6 @@ def run(client, *, conversation: str = "", shell_session: str = "", workspace: s
         asyncio.run(main())
     except KeyboardInterrupt:
         pass
+    except WatchReplaced:
+        return 3                         # its line is already out; the monitor sees the exit and re-arms
     return 0

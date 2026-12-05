@@ -325,3 +325,48 @@ def test_a_terminated_watch_releases_its_lease(tmp_path, monkeypatch):
     out, _ = p.communicate(timeout=10)
     assert "RELEASED" in out
     assert not os.path.exists(os.path.join(str(tmp_path), "watch-mcp-imp_u_a-term.lease.json"))
+
+
+def test_a_replaced_install_ends_the_watch_with_one_line_instead_of_retrying():
+    # live 2026-12-05, twice: a reinstall (Webbee's upgrade moved imperal-mcp onto another Python) left the running
+    # watch on a dead install, and it retried until a person noticed
+    async def fetch():
+        raise ModuleNotFoundError("No module named 'imperal_mcp.hooks'")
+
+    async def sleep(_s):
+        raise AssertionError("a replaced install is never retried")
+    out = io.StringIO()
+    try:
+        asyncio.run(w.watch(fetch, out=out, sleep=sleep))
+        raise AssertionError("the watch must end")
+    except w.WatchReplaced:
+        pass
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 1 and "this install was replaced" in lines[0] and "start the watch again" in lines[0]
+
+
+def test_a_watch_whose_files_are_gone_stops_before_it_reads():
+    calls = []
+
+    async def fetch():
+        calls.append(1)
+        return {"items": []}
+    out = io.StringIO()
+    try:
+        asyncio.run(w.watch(fetch, out=out, replaced=lambda: True))
+        raise AssertionError("the watch must end")
+    except w.WatchReplaced:
+        pass
+    assert calls == [] and "its files are gone" in out.getvalue()
+
+
+def test_a_blip_is_still_retried_while_the_install_is_there():
+    answers = [RuntimeError("502"), {"items": [{"text": "hello", "surface": "agent"}]}]
+
+    async def fetch():
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    out = io.StringIO()
+    assert asyncio.run(w.watch(fetch, out=out, sleep=lambda _s: asyncio.sleep(0), until_message=True)) == 1
