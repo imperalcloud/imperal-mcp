@@ -1457,6 +1457,13 @@ class _Gateway:
         self._client = ImperalClient(Config.from_env())
 
     def _call(self, method: str, path: str, body: dict | None = None, timeout: float | None = None) -> Any:
+        """Through the shell's running MCP server when it lends its keep-alive connection (no new TLS handshake per
+        hook process: about 1 s saved a call); else directly, as before."""
+        from .localproxy import ProxyUnavailable, request
+        try:
+            return request(method, path, body, timeout=timeout or self.TIMEOUT_S)
+        except ProxyUnavailable:
+            pass
         import asyncio
         return asyncio.run(self._client._request(method, path, json=body, timeout=timeout or self.TIMEOUT_S))
 

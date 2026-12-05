@@ -433,7 +433,10 @@ def main(argv=None) -> None:
     from .server import build_server
     from .client import ImperalClient
 
-    mcp = build_server(ImperalClient(cfg))
+    client = ImperalClient(cfg)
+    mcp = build_server(client)
+    from .localproxy import start as lend_connection
+    lend_connection(client)          # the hooks of this shell reach the gateway through this process (keep-alive)
     isolate_stdio()
     mcp.run()
 
