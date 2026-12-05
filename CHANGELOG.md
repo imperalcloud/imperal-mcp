@@ -7,6 +7,15 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.29 - 2026-12-05
+
+The door sees every argument, and the client's settings come from the admin (needs the gateway and kernel of the same day).
+
+- **The door judges the whole call.** The pre-call check gets the same normalized call as the turn's record, plus the shell's real tool name and the whole raw input (secrets masked). Only the shell's own tools are normalized: another server's tool with a `command` keeps its name and every argument. A key the normalization leaves out (a sandbox switch, MultiEdit's edits) or a masked secret is named to the kernel, which raises the call to the confirmation level; the client never turns such a call into a silent allow.
+- **Plain reads from the SDK contract.** A call passes with no network only when every tool in it is one the SDK's tool contract marks read; the client keeps no list of tool names.
+- **Settings from the admin.** Frame size, inbox interval, check timeouts and limits are served by the gateway from the admin's settings (`GET /v1/client/config`) and cached for ten minutes; the built-in values are only the fallback for an older gateway.
+- **The inbox lease follows the server.** Its lifetime and renewal come from the gateway's answer, and a watch that is stopped (a monitor's timeout) releases the lease at once, so the next watch is not kept waiting.
+
 ## 0.9.28 - 2026-12-05
 
 Faster hooks, a door before risky calls, and the agents' inbox delivered exactly once (needs `imperal-sdk>=6.18.1` and the gateway of the same day).
