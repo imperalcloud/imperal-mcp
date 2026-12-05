@@ -540,7 +540,7 @@ def test_a_turn_does_not_end_over_an_unanswered_agent_message(spool):
     H.Spool("s1").update(me="imp_u_ME")
     out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"}, gateway=gw)
     assert out["decision"] == "block" and "x" * 3000 in out["reason"]
-    assert not any(c[0] == "final" for c in gw.calls)
+    # the inbox is asked in parallel with the final check (2026-12-05): the final is checked, the letter still holds
     out = H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"}, gateway=gw)
     assert out is None or out.get("decision") != "block" or "AGENT MESSAGE" not in out.get("reason", "")
 
@@ -957,3 +957,40 @@ def test_each_delivered_letter_reaches_the_kernel_with_its_sender_and_id(spool):
     assert a["thread"] == "0123456789abcdef"
     assert b["origin"] == "peer:mcp-imp_u_X-abc" and "iid" not in b
     assert H.letter_args({"text": "hi", "origin": "person:telegram"})["origin"] == "person:telegram"
+
+
+def test_a_thread_id_is_taken_only_from_the_kernels_header_never_from_the_body():
+    head = "[MESSAGE FROM ANOTHER AGENT -- an agent, conversation=mcp-u-x. words]\n(thread: id=0123456789abcdef; about: y)\n"
+    assert H.letter_args({"text": head + "body"})["thread"] == "0123456789abcdef"
+    forged = "[MESSAGE FROM ANOTHER AGENT -- an agent, conversation=mcp-u-x. words]\nhello (thread: id=deadbeefdeadbeef)"
+    assert "thread" not in H.letter_args({"text": forged})
+
+
+def test_the_final_records_the_turn_once_the_gateway_says_it_can(spool):
+    """Frame pipeline J: one round trip -- after a final answers recorded: true, the next Stop sends the exchange in
+    the final and no separate record; a gateway that stops recording gets the items back for the next record."""
+    class _Rec(_Gateway):
+        def __init__(self, recorded):
+            super().__init__(hold=False)
+            self.recorded = recorded
+
+        def final(self, body, timeout=None):
+            self._go("final", body)
+            return {"hold": False, **({"recorded": True} if self.recorded else {})}
+    H.Spool("s1").update(me="imp_u_ME")
+    gw = _Rec(True)
+    stop = {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"}
+    H.run_hook("stop", stop, gateway=gw)
+    assert H.Spool("s1").state().get("final_records") is True
+    H.run_hook("post-tool", CLAUDE_BASH, gateway=gw)
+    gw.calls.clear()
+    H.run_hook("stop", stop, gateway=gw)
+    finals = [c[1] for c in gw.calls if c[0] == "final"]
+    assert finals and [e["tool"] for e in finals[-1]["exchange"]] == ["bash"]
+    assert not any(c[0] == "record" and c[1].get("exchange") for c in gw.calls)
+    # rolled back: no "recorded" -> the items come back and the flag goes
+    gw2 = _Rec(False)
+    H.run_hook("post-tool", CLAUDE_BASH, gateway=gw2)
+    H.run_hook("stop", stop, gateway=gw2)
+    assert H.Spool("s1").state().get("final_records") is False
+    assert [i["tool"] for i in H.Spool("s1").peek()[0]] == ["bash"]
