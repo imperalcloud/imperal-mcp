@@ -886,3 +886,17 @@ def test_the_frame_tool_never_answers_a_p0_block_from_cache(spool, tmp_path):
     exo = ExoskeletonRuntime(workspace=str(ws), client=cloud)
     out = exo.frame()
     assert out["frame"] == "FULL" and "cached" not in out
+
+
+def test_the_prompt_hook_asks_the_p0_tier(spool):
+    """Frame pipeline F2: one door, tier "p0" for the hook."""
+    class _Tier(_Gateway):
+        def frame(self, body):
+            self._go("frame", body)
+            return {"frame": "CORE + P0", "tier": "p0"}
+    gw = _Tier()
+    H.Spool("s1").update(me="imp_u_ME")
+    out = H.run_hook("prompt", {**CLAUDE_BASH, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}, gateway=gw)
+    assert [c[1] for c in gw.calls if c[0] == "frame"][-1]["tier"] == "p0"
+    assert out["hookSpecificOutput"]["additionalContext"] == "CORE + P0"
+    assert H.Spool("s1").state()["last_frame"]["tier"] == "p0"

@@ -1104,6 +1104,10 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
                     # overrode the path, and the focus sat on a 14-day-old copy of the repository)
                     "repo_key": repo_key_at(where), "cwd": where, "repo_root": where,
                     "session_repo": repo, "budget": HOOK_FRAME_CHARS,   # the kernel composes it to fit, far blocks first
+                    # frame pipeline F2: the hook's door asks the P0 block only (CORE + what waits on someone, < 1 s, no
+                    # model call); the full frame is built in the background for the `frame` tool. An older gateway
+                    # ignores the field and answers the full frame as before.
+                    "tier": "p0",
                     # the outbox's id of this step, as a record carries it: a frame resent after a lost answer is
                     # accounted by the kernel once (kernel k136; before, a resent frame was accounted again)
                     "client_event_id": cid}
