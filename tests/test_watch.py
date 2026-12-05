@@ -265,3 +265,28 @@ def test_an_async_heartbeat_is_awaited():
     async def fetch():
         raise AssertionError("polled after the heartbeat said stop")
     assert asyncio.run(w.watch(fetch, out=io.StringIO(), heartbeat=heartbeat)) == 0 and calls == [1]
+
+
+def test_the_lease_keeps_the_server_s_ttl(tmp_path, monkeypatch):
+    monkeypatch.setenv("IMPERAL_MCP_SPOOL", str(tmp_path))
+    conv = "mcp-imp_u_a-ttl"
+    w.write_lease(conv, ttl=15.0, now=lambda: 1000.0)
+    assert w.lease_held(conv, now=lambda: 1010.0) is True
+    assert w.lease_held(conv, now=lambda: 1016.0) is False                  # past the server's 15 s, not our 60
+
+
+def test_the_watch_renews_in_time_for_the_server_s_ttl():
+    slept = []
+
+    async def fetch():
+        return {"items": []}
+
+    async def sleep(s):
+        slept.append(s)
+        if len(slept) >= 2:
+            raise asyncio.CancelledError
+    try:
+        asyncio.run(w.watch(fetch, out=io.StringIO(), sleep=sleep, renew_every=lambda: 5.0))
+    except asyncio.CancelledError:
+        pass
+    assert slept and max(slept) <= 5.0

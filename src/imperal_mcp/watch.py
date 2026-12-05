@@ -139,7 +139,8 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def write_lease(conversation: str, *, pid: int | None = None, now: Callable[[], float] = time.time) -> None:
+def write_lease(conversation: str, *, pid: int | None = None, now: Callable[[], float] = time.time,
+                ttl: float | None = None) -> None:
     import json
     path = lease_path(conversation)
     try:
@@ -147,7 +148,8 @@ def write_lease(conversation: str, *, pid: int | None = None, now: Callable[[], 
         tmp = f"{path}.{os.getpid()}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"pid": int(pid or os.getpid()), "at": float(now()), "conversation": conversation}, f)
+            json.dump({"pid": int(pid or os.getpid()), "at": float(now()), "conversation": conversation,
+                       "ttl": float(ttl or LEASE_TTL_S)}, f)
         os.replace(tmp, path)
     except OSError:
         pass                                 # no lease: the hooks keep draining, nothing is lost
@@ -172,7 +174,7 @@ def lease_held(conversation: str, *, now: Callable[[], float] = time.time) -> bo
     try:
         with open(lease_path(conversation), encoding="utf-8") as f:
             held = json.load(f)
-        fresh = now() - float(held.get("at") or 0) < LEASE_TTL_S
+        fresh = now() - float(held.get("at") or 0) < float(held.get("ttl") or LEASE_TTL_S)   # the server's TTL
         return bool(fresh and _pid_alive(int(held.get("pid") or 0)))
     except (OSError, ValueError, TypeError, AttributeError):
         return False
@@ -199,7 +201,8 @@ def orphaned(*, ppid: Callable[[], int] = os.getppid, stream: TextIO | None = No
 async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: bool = False,
                 sleep: Callable[[float], Any] = asyncio.sleep, clock: Callable[[], float] = time.monotonic,
                 keep: Callable[[dict], str] = lambda item: "", until_message: bool = False,
-                heartbeat: Callable[[], Any] | None = None, ack: Callable[[dict], Any] | None = None) -> int:
+                heartbeat: Callable[[], Any] | None = None, ack: Callable[[dict], Any] | None = None,
+                renew_every: Callable[[], float] = lambda: HEARTBEAT_S) -> int:
     """Drain the session's queue forever (or once, or ``until_message``: up to the first letter, then exit -- one
     notification, no idle re-arms): every item becomes one line on ``out``, flushed. ``fetch`` is an async call
     returning the gateway's ``{"items": [...]}``. A failure is said once (when it changes), on ONE line, and backed off;
@@ -256,7 +259,7 @@ async def watch(fetch: Callable[[], Any], *, out: TextIO = sys.stdout, once: boo
             return written                 # the queue is empty after the letter(s): one notification, done
         base = POLL_S if clock() - last_seen < IDLE_AFTER_S else IDLE_POLL_S
         wait = min(base * (2 ** min(failures, 5)), BACKOFF_MAX_S) if failures else base
-        await sleep(min(wait, HEARTBEAT_S))   # the lease is renewed at least every HEARTBEAT_S, backoff included
+        await sleep(min(wait, renew_every()))   # the lease is renewed in time for the server's TTL, backoff included
 
 
 def run(client, *, conversation: str = "", shell_session: str = "", workspace: str = "", once: bool = False,
@@ -289,27 +292,30 @@ def run(client, *, conversation: str = "", shell_session: str = "", workspace: s
                                      json={"iid": str(item.get("iid")), "reader": reader, "shown": "context"},
                                      timeout=10)
 
-    beat = {"at": 0.0}
+    beat = {"at": 0.0, "ttl": LEASE_TTL_S, "every": HEARTBEAT_S}   # replaced by the gateway's expires_in_s
 
     async def heartbeat() -> bool:
         if orphaned():
             print("imperal-mcp watch: nobody reads this watch any more -- the queue is left to the hooks",
                   file=sys.stderr, flush=True)
             return False
-        if time.time() - beat["at"] >= HEARTBEAT_S / 2:
-            write_lease(conv)                 # this machine's hooks see it without a call
+        if time.time() - beat["at"] >= beat["every"] / 2:
             try:                              # every machine sees it (schema I v1); an older gateway has no lease
-                await client._request("POST", f"{base}/inbox/reader", json={"reader": reader, "ttl_s": int(LEASE_TTL_S)},
-                                      timeout=10)
+                got = await client._request("POST", f"{base}/inbox/reader",
+                                            json={"reader": reader, "ttl_s": int(beat["ttl"])}, timeout=10) or {}
+                ttl = got.get("expires_in_s") if isinstance(got, dict) else None
+                if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl >= 3:
+                    beat["ttl"], beat["every"] = float(ttl), max(1.0, float(ttl) / 3)   # the server's TTL, not ours
             except Exception:  # noqa: BLE001
                 pass
+            write_lease(conv, ttl=beat["ttl"])  # this machine's hooks see it without a call, with the server's TTL
             beat["at"] = time.time()
         return True
 
     async def main() -> None:
         try:
             await watch(fetch, once=once, until_message=until_message, keep=lambda item: keep_whole(item, conv),
-                        heartbeat=None if once else heartbeat, ack=ack)
+                        heartbeat=None if once else heartbeat, ack=ack, renew_every=lambda: beat["every"])
         finally:
             if not once:
                 release_lease(conv)
