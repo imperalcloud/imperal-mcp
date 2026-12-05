@@ -812,8 +812,8 @@ def test_the_proof_mode_is_shown_only_above_the_floor():
         "proof: strict (the Guide: release)"
     assert H.proof_line({"proof_mode": "normal", "proof_floor": "normal"}) == ""
     assert H.proof_line({"proof_mode": "normal", "proof_floor": "fast"}) == "proof: normal"
-    assert H.proof_line({"proof_mode": "fast"}) == ""                       # no floor sent: fast stays quiet
-    assert H.proof_line({"proof_mode": "strict"}) == "proof: strict"        # no floor sent: above fast is shown
+    assert H.proof_line({"proof_mode": "strict"}) == ""                     # no floor sent (older kernel): nothing
+    assert H.proof_line({"proof_mode": "strict", "proof_floor": "odd"}) == ""
     assert H.proof_line({}) == "" and H.proof_line({"proof_mode": "weird"}) == ""
 
 

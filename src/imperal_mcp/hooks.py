@@ -741,8 +741,8 @@ def proof_line(final: dict) -> str:
     if mode not in _PROOF_ORDER:
         return ""
     floor = str(final.get("proof_floor") or "").strip().lower()
-    if _PROOF_ORDER[mode] <= _PROOF_ORDER.get(floor, 0 if not floor else 99):
-        return ""
+    if floor not in _PROOF_ORDER or _PROOF_ORDER[mode] <= _PROOF_ORDER[floor]:
+        return ""             # no floor sent (an older kernel) or the mode is at the floor: nothing to say
     reason = " ".join(str(final.get("proof_reason") or "").split())[:80]
     return f"proof: {mode}" + (f" ({reason})" if reason else "")
 
