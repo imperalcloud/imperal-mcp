@@ -900,3 +900,28 @@ def test_the_prompt_hook_asks_the_p0_tier(spool):
     assert [c[1] for c in gw.calls if c[0] == "frame"][-1]["tier"] == "p0"
     assert out["hookSpecificOutput"]["additionalContext"] == "CORE + P0"
     assert H.Spool("s1").state()["last_frame"]["tier"] == "p0"
+
+
+def test_the_frame_tool_passes_a_pending_full_frame_on_and_caches_only_a_full_one(spool, tmp_path):
+    """Frame pipeline F2: past frame.full_wait_s the kernel answers P0 + full_pending; it is shown, never cached as the
+    step's full frame; a full frame built at another step is not cached for this one."""
+    from tests.test_exoskeleton import _Cloud
+    from imperal_mcp.exoskeleton import ExoskeletonRuntime
+    ws = tmp_path / "w"
+    ws.mkdir()
+    H.Spool("s1").update(me="imp_u_ME", step=3)
+    pending = {"frame": "CORE+P0 -- full frame still building", "tier": "p0", "full_pending": True}
+    cloud = _Cloud({"/v1/auth/me": {"imperal_id": "imp_u_ME"}, "/v1/memory/frame": pending})
+    exo = ExoskeletonRuntime(workspace=str(ws), client=cloud)
+    out = exo.frame()
+    body = [c[3] for c in cloud.calls if c[1] == "/v1/memory/frame"][-1]
+    assert body["tier"] == "full" and out["full_pending"] is True and out["tier"] == "p0"
+    assert "last_frame" not in H.Spool("s1").state()
+    failed = {"frame": "CORE+P0", "tier": "p0", "full_failed": "guide timeout"}
+    cloud2 = _Cloud({"/v1/auth/me": {"imperal_id": "imp_u_ME"}, "/v1/memory/frame": failed})
+    out2 = ExoskeletonRuntime(workspace=str(ws), client=cloud2).frame()
+    assert out2["full_failed"] == "guide timeout" and "last_frame" not in H.Spool("s1").state()
+    stale = {"frame": "FULL OF STEP 2", "tier": "full", "built_at_step": 2}
+    cloud3 = _Cloud({"/v1/auth/me": {"imperal_id": "imp_u_ME"}, "/v1/memory/frame": stale})
+    ExoskeletonRuntime(workspace=str(ws), client=cloud3).frame()
+    assert "last_frame" not in H.Spool("s1").state()

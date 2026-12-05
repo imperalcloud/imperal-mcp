@@ -1434,7 +1434,8 @@ class ExoskeletonRuntime:
                 repo_key = ""                   # the frame still comes; its code map says it is not synced
             body = {"session_id": session, "step": step, **self._declared(ws),
                     "exchange": pending, "cwd": where, "repo_root": where,
-                    "repo_key": repo_key or "", "memory": sent_memory, "session_repo": self._session_repo(ws)}
+                    "repo_key": repo_key or "", "memory": sent_memory, "session_repo": self._session_repo(ws),
+                    "tier": "full"}       # frame pipeline F2: this tool asks the full frame (the hook asks "p0")
             ans = self._vault("POST", "/v1/memory/frame", body=body) or {}
         except Exception as exc:
             self._put_back(spool, hooked, allq, memory)    # nothing is lost: the next frame sends it, in order
@@ -1445,10 +1446,25 @@ class ExoskeletonRuntime:
         self._put_back(spool, hooked, allq[len(pending):], memory[len(sent_memory):])
         text, groups = str(ans.get("frame") or ""), list(ans.get("tool_groups") or [])
         from .hooks import frame_cache_entry
+        # frame pipeline F2: what the kernel really built. A full frame is cached for the step it was built at; a P0
+        # answer (the full frame still building past frame.full_wait_s, or failed) is passed on as it is and never
+        # cached as the step's full frame -- the next call asks again
+        tier = str(ans.get("tier") or "full")
+        built = ans.get("built_at_step")
+        built = int(built) if isinstance(built, int) and not isinstance(built, bool) else step
+        full = tier == "full" and not ans.get("full_pending") and not ans.get("full_failed")
         if spool is not None:
             spool.update(step=step, repo_key=repo_key or "",
-                         last_frame=frame_cache_entry(step, text, where, target, groups, session))
-        return {"ok": True, "frame": text, "tool_groups": groups, "session_id": session, "step": self._frame_step}
+                         **({"last_frame": frame_cache_entry(built, text, where, target, groups, session)}
+                            if full and built == step else {}))
+        out = {"ok": True, "frame": text, "tool_groups": groups, "session_id": session, "step": self._frame_step}
+        if not full:
+            out["tier"] = tier
+            if ans.get("full_pending"):
+                out["full_pending"] = True
+            if ans.get("full_failed"):
+                out["full_failed"] = str(ans.get("full_failed"))[:300]
+        return out
 
     def _cached_frame(self, spool: Any, where: str, target: str | None) -> dict[str, Any] | None:
         """The frame already built for the session's current step at the same place, or None."""
