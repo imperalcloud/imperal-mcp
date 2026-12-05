@@ -1273,7 +1273,11 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
             return _decision(payload, "deny", head + (why or "this call needs the person's confirmation") + ask)
         return _decision(payload, "ask", head + (why or "confirm this call"))
     if word == "allow":
-        if call.get("dropped") or call.get("masked"):
+        # the kernel that judges dropped/masked raises such a call to its confirm level, so its allow there means the
+        # person wrote CONFIRM for exactly this input (live k167 2026-12-05) -- no second question. A kernel that
+        # gave such a call a low level never saw those parts: the person confirms it here.
+        judged = got.get("confirmed") is True or (isinstance(lvl, int) and not isinstance(lvl, bool) and lvl >= 2)
+        if (call.get("dropped") or call.get("masked")) and not judged:
             # the door judged a call whose executable part it could not see whole: the person confirms it
             what = ", ".join(call.get("dropped") or []) or "a masked secret in it"
             return _decision(payload, "ask", head + (why + " -- " if why else "") +

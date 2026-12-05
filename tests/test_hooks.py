@@ -1221,5 +1221,16 @@ def test_a_masked_value_in_any_argument_is_never_plain_allowed(spool):
     H.Spool("s1").update(me="imp_u_ME")
     key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     out = H.run_hook("pre-tool", _pre("mcp__other__deploy", {"target": "prod", "token": key}),
-                     gateway=_Gate({"decision": "allow", "level": 2}))
+                     gateway=_Gate({"decision": "allow", "level": 1}))      # a kernel that never weighed the mask
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_a_confirmed_dropped_call_is_not_asked_twice(spool):
+    """Live k167: the kernel raises a call with dropped keys to its confirm level; after CONFIRM it allows at that
+    level -- the client then passes it. An older kernel's low-level allow still asks."""
+    H.Spool("s1").update(me="imp_u_ME")
+    inp = {"command": "ls", "dangerouslyDisableSandbox": True}
+    assert H.run_hook("pre-tool", _pre("Bash", inp), gateway=_Gate({"decision": "allow", "level": 2})) is None
+    assert H.run_hook("pre-tool", _pre("Bash", inp), gateway=_Gate({"decision": "allow", "level": 1, "confirmed": True})) is None
+    out = H.run_hook("pre-tool", _pre("Bash", inp), gateway=_Gate({"decision": "allow", "level": 0}))
     assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
