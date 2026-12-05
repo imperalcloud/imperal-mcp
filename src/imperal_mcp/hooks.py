@@ -30,6 +30,7 @@ EXCHANGE_MAX, MEMORY_MAX, MEMORY_CHARS = 60, 20, 4000     # the gateway's bounds
 # the final's check (live 2026-11-13/14, 77 checks: p50 23.7 s, p90 33.6 s, max 50 s; 4 ran past the old 40 s wait and
 # were never checked): the time left of the stop hook's 90 s after the record, kept 5 s under it
 STOP_BUDGET_S, FINAL_WAIT_S, FINAL_WAIT_MIN_S = 85.0, 75.0, 20.0
+FINAL_DEADLINE_MARGIN_S = 3.0      # the kernel answers this much before the hook stops waiting (network, the reply)
 REQUEST_CHARS = 300_000                                   # one step's exchange, well under Temporal's 2 MB payload
 SPOOL_ITEMS_MAX, SPOOL_MEMORY_MAX = 200, 50               # what a spool keeps while nothing can be sent
 # Claude Code keeps 10 000 characters of a hook's context (more becomes a file the model is not told to read):
@@ -1158,11 +1159,14 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         _send(spool, _record)
         _flush_agents(shell_session, str(spool.state().get("me") or ""), gateway)
         sent_text = _clean(final)[:20000]
+        wait = _final_wait(began)
         got = gateway.final({"session_id": sess, "final_text": sent_text, "step": int(st.get("step") or 0),
+                             # the kernel's check ends by then (frame pipeline J: one deadline on every point)
+                             "deadline_s": round(max(1.0, wait - FINAL_DEADLINE_MARGIN_S), 1),
                              "repo_key": str(st.get("repo_key") or ""), "session_repo": repo,
                              "tools": list(mcp_tool_names()), "given": str(st.get("given") or "")[:GIVEN_CHARS],
                              **({"told": bounded_told(st.get("told"))} if st.get("told") else {})},
-                            timeout=_final_wait(began))
+                            timeout=wait)
         if (got or {}).get("hold") and str(got.get("reason") or "").strip():
             return block_output(payload, str(got["reason"]))
         opened = [str(x) for x in (got or {}).get("open") or [] if str(x).strip()]

@@ -863,3 +863,12 @@ def test_told_carries_the_frame_cut_the_notices_and_what_the_person_saw(spool):
     # the person's line of this stop rides the NEXT final
     assert out["systemMessage"].startswith("Imperal:")
     assert H.Spool("s1").state()["told"] == [{"kind": "system", "text": out["systemMessage"][:H.TOLD_CHARS]}]
+
+
+def test_the_stop_hook_tells_the_kernel_its_deadline(spool):
+    """Frame pipeline J: the final check ends before the hook stops waiting -- deadline_s, in seconds."""
+    gw = _Gateway(hold=False)
+    H.run_hook("stop", {**CLAUDE_BASH, "hook_event_name": "Stop", "last_assistant_message": "done"}, gateway=gw)
+    body = [c[1] for c in gw.calls if c[0] == "final"][-1]
+    assert isinstance(body["deadline_s"], float)
+    assert H.FINAL_WAIT_MIN_S - H.FINAL_DEADLINE_MARGIN_S - 1 <= body["deadline_s"] <= H.STOP_BUDGET_S - H.FINAL_DEADLINE_MARGIN_S
