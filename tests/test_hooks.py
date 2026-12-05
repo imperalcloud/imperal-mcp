@@ -1226,11 +1226,14 @@ def test_a_masked_value_in_any_argument_is_never_plain_allowed(spool):
 
 
 def test_a_confirmed_dropped_call_is_not_asked_twice(spool):
-    """Live k167: the kernel raises a call with dropped keys to its confirm level; after CONFIRM it allows at that
-    level -- the client then passes it. An older kernel's low-level allow still asks."""
+    """Only the kernel's explicit confirmed + saw equal to this call's unseen parts skips the second question."""
     H.Spool("s1").update(me="imp_u_ME")
     inp = {"command": "ls", "dangerouslyDisableSandbox": True}
-    assert H.run_hook("pre-tool", _pre("Bash", inp), gateway=_Gate({"decision": "allow", "level": 2})) is None
-    assert H.run_hook("pre-tool", _pre("Bash", inp), gateway=_Gate({"decision": "allow", "level": 1, "confirmed": True})) is None
-    out = H.run_hook("pre-tool", _pre("Bash", inp), gateway=_Gate({"decision": "allow", "level": 0}))
-    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    ok = {"decision": "allow", "level": 2, "confirmed": True, "saw": {"dropped": ["dangerouslyDisableSandbox"]}}
+    assert H.run_hook("pre-tool", _pre("Bash", inp), gateway=_Gate(ok)) is None
+    for weak in ({"decision": "allow", "level": 2},                                   # a level alone (a grant?)
+                 {"decision": "allow", "level": 2, "confirmed": True},                # confirmed, but saw what?
+                 {**ok, "saw": {"dropped": []}},                                      # confirmed other parts
+                 {**ok, "saw": {"dropped": ["dangerouslyDisableSandbox"], "masked": True}}):
+        out = H.run_hook("pre-tool", _pre("Bash", inp), gateway=_Gate(weak))
+        assert out["hookSpecificOutput"]["permissionDecision"] == "ask", weak
