@@ -290,3 +290,38 @@ def test_the_watch_renews_in_time_for_the_server_s_ttl():
     except asyncio.CancelledError:
         pass
     assert slept and max(slept) <= 5.0
+
+
+def test_a_terminated_watch_releases_its_lease(tmp_path, monkeypatch):
+    """SIGTERM (a monitor's timeout) leaves like Ctrl-C: the local and the gateway lease are released at once."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+    if not hasattr(signal, "SIGTERM") or os.name == "nt":
+        return
+    code = (
+        "import asyncio, sys\n"
+        "sys.path.insert(0, %r)\n"
+        "from imperal_mcp import watch as w\n"
+        "calls = []\n"
+        "class C:\n"
+        "    async def whoami(self): return 'imp_u_a'\n"
+        "    async def _request(self, method, path, **kw):\n"
+        "        if method == 'DELETE': print('RELEASED', flush=True)\n"
+        "        if 'pending-steer' in path: await asyncio.sleep(0.2)\n"
+        "        return {'items': []} if 'pending' in path else {'held': True, 'expires_in_s': 60}\n"
+        "w.orphaned = lambda **k: False\n"
+        "print('START', flush=True)\n"
+        "w.run(C(), conversation='mcp-imp_u_a-term')\n" % os.path.join(os.path.dirname(os.path.dirname(w.__file__))))
+    env = {**os.environ, "IMPERAL_MCP_SPOOL": str(tmp_path)}
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    assert p.stdout.readline().strip() == "START"
+    time.sleep(1.0)
+    assert w.lease_path("mcp-imp_u_a-term") and os.path.exists(w.lease_path("mcp-imp_u_a-term").replace(
+        os.path.dirname(w.lease_path("mcp-imp_u_a-term")), str(tmp_path)))
+    p.send_signal(signal.SIGTERM)
+    out, _ = p.communicate(timeout=10)
+    assert "RELEASED" in out
+    assert not os.path.exists(os.path.join(str(tmp_path), "watch-mcp-imp_u_a-term.lease.json"))

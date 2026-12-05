@@ -13,6 +13,7 @@ The watch reads only -- it never sends, approves or answers anything."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import os
 import re
@@ -324,6 +325,14 @@ def run(client, *, conversation: str = "", shell_session: str = "", workspace: s
                     await client._request("DELETE", f"{base}/inbox/reader?reader={quote(reader)}", timeout=5)
                 except Exception:  # noqa: BLE001 -- the gateway frees it after the TTL anyway
                     pass
+    import signal
+
+    def _stop(*_a):
+        # a monitor that times out ends its watch with SIGTERM: leave like Ctrl-C, so the lease is released at once
+        # (live 2026-12-05: a killed watch held the gateway lease for its TTL and the next watch waited)
+        raise KeyboardInterrupt
+    with contextlib.suppress(ValueError, OSError, AttributeError):
+        signal.signal(signal.SIGTERM, _stop)
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
