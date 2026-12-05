@@ -1076,3 +1076,10 @@ def test_the_gate_never_fails_open_when_it_breaks(spool, monkeypatch):
     out = H.run_hook("pre-tool", _pre("Bash", {"command": "make deploy"}), gateway=_Gate())
     assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
     assert H.run_hook("pre-tool", _pre("Read", {"file_path": "a"}), gateway=_Gate()) is None
+
+
+@pytest.mark.parametrize("answer", [{}, {"decision": ""}, {"decision": "maybe"}, None, ["allow"]])
+def test_only_an_explicit_allow_passes_the_door(spool, answer):
+    H.Spool("s1").update(me="imp_u_ME")
+    out = H.run_hook("pre-tool", _pre("Bash", {"command": "make x"}), gateway=_Gate(answer))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"

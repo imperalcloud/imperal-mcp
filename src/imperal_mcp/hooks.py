@@ -1080,13 +1080,15 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
     body = {"session_id": mcp_session(me, str(payload.get("session_id") or "default")), "step": int(st.get("step") or 0),
             "call": {"tool": str(payload.get("tool_name") or ""), "args": {k: str(v)[:2000] for k, v in inp.items()}}}
     try:
-        got = door(body) or {}
+        got = door(body)
     except Exception as exc:
         if getattr(exc, "status_code", None) in (404, 405):
             learn_gateway("no_gate")                      # this gateway has no door yet: the shell decides, as before
             return None
         return _decision(payload, "ask", "Imperal: the kernel cannot be reached to check this call -- confirm it "
                                          "yourself (it is not a plain read).")
+    if not isinstance(got, dict):
+        got = {}
     word = str(got.get("decision") or "").lower()
     why = " ".join(str(got.get("why") or "").split())[:400]
     lvl = got.get("level")
@@ -1101,7 +1103,10 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
             return _decision(payload, "deny", head + (why or "this call needs the person's confirmation") +
                              f" -- ask the person to write: CONFIRM {code}")
         return _decision(payload, "ask", head + (why or "confirm this call"))
-    return None                                           # allow: the shell's own rules stay in force
+    if word == "allow":
+        return None                                       # allow: the shell's own rules stay in force
+    # an empty, unknown or malformed answer is no allow (security review 2026-12-05): the person is asked
+    return _decision(payload, "ask", "Imperal: the kernel gave no clear decision for this call -- confirm it yourself.")
 
 
 def _final_wait(began: float) -> float:
