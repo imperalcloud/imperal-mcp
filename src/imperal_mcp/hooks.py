@@ -1158,7 +1158,6 @@ _GATE_CARRIED = {"bash": {"command", "cmd", "CommandLine", "cwd", "workdir", "de
                  "write_file": {"file_path", "path", "absolute_path", "AbsolutePath", "content"},
                  "read_file": {"file_path", "path", "absolute_path", "AbsolutePath", "offset", "limit", "pages"},
                  "glob": None, "grep": None}                    # None: every key is carried (stringified)
-_EXECUTABLE = ("command", "cmd", "CommandLine", "content", "new_string", "edits", "prompt", "input", "patch")
 
 
 def _masked(value):
@@ -1198,7 +1197,9 @@ def gate_call(payload: dict) -> dict | None:
         tool, args, dropped = (_IMPERAL_TOOL.sub("", name) if _IMPERAL_TOOL.match(name) else name), dict(inp), []
     clean_args = {k: _masked(v) for k, v in args.items()}
     clean_input = {k: _masked(v) for k, v in inp.items()}
-    masked = any(clean_input.get(k) != inp.get(k) for k in inp if k in _EXECUTABLE)
+    # ANY masked value, wherever it stands (an argument of another server's tool is executable to that server):
+    # the door judged text it could not see whole (security review 2026-12-05)
+    masked = any(clean_input.get(k) != inp.get(k) for k in inp) or any(clean_args.get(k) != args.get(k) for k in args)
     out = {"tool": tool, "args": clean_args, "shell_tool": name, "input": clean_input}
     if dropped:
         out["dropped"] = dropped

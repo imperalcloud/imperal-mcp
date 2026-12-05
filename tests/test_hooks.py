@@ -1215,3 +1215,11 @@ def test_benign_keys_do_not_cost_a_question(spool):
     gw = _Gate({"decision": "allow", "level": 1})
     assert H.run_hook("pre-tool", _pre("Edit", {"file_path": "a", "old_string": "x", "new_string": "y", "replace_all": True}), gateway=gw) is None
     assert H.run_hook("pre-tool", _pre("Bash", {"command": "make test", "run_in_background": True}), gateway=gw) is None
+
+
+def test_a_masked_value_in_any_argument_is_never_plain_allowed(spool):
+    H.Spool("s1").update(me="imp_u_ME")
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    out = H.run_hook("pre-tool", _pre("mcp__other__deploy", {"target": "prod", "token": key}),
+                     gateway=_Gate({"decision": "allow", "level": 2}))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
