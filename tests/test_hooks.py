@@ -872,3 +872,17 @@ def test_the_stop_hook_tells_the_kernel_its_deadline(spool):
     body = [c[1] for c in gw.calls if c[0] == "final"][-1]
     assert isinstance(body["deadline_s"], float)
     assert H.FINAL_WAIT_MIN_S - H.FINAL_DEADLINE_MARGIN_S - 1 <= body["deadline_s"] <= H.STOP_BUDGET_S - H.FINAL_DEADLINE_MARGIN_S
+
+
+def test_the_frame_tool_never_answers_a_p0_block_from_cache(spool, tmp_path):
+    """Frame pipeline F2: the hook's door answers P0 only; the `frame` tool builds (or re-uses) a FULL frame."""
+    from tests.test_exoskeleton import _Cloud
+    from imperal_mcp.exoskeleton import ExoskeletonRuntime
+    ws = tmp_path / "w"
+    ws.mkdir()
+    H.Spool("s1").update(me="imp_u_ME", step=7,
+                         last_frame=H.frame_cache_entry(7, "P0 ONLY", str(ws), "", [], "sess", "p0"))
+    cloud = _Cloud({"/v1/auth/me": {"imperal_id": "imp_u_ME"}, "/v1/memory/frame": {"frame": "FULL"}})
+    exo = ExoskeletonRuntime(workspace=str(ws), client=cloud)
+    out = exo.frame()
+    assert out["frame"] == "FULL" and "cached" not in out

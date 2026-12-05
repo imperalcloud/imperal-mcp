@@ -1458,6 +1458,8 @@ class ExoskeletonRuntime:
         got = st.get("last_frame")
         if not isinstance(got, dict) or not str(got.get("text") or "").strip():
             return None
+        if str(got.get("tier") or "full") != "full":
+            return None                      # a P0 block is the hook's, never the full frame this tool answers
         if int(got.get("step") or -1) != int(st.get("step") or 0):
             return None
         if str(got.get("where") or "") != str(where or "") or str(got.get("target") or "") != str(target or ""):

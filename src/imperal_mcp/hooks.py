@@ -761,11 +761,12 @@ FRAME_CACHE_CHARS = 60_000      # a cached frame kept in the spool state (the fr
 
 
 def frame_cache_entry(step: int, text: str, where: str, target: str | None = "", groups: list | None = None,
-                      session: str = "") -> dict:
+                      session: str = "", tier: str = "full") -> dict:
     """The step's frame as the spool keeps it: the `frame` tool answers it again while nothing changed (spec v1
     slice F: one frame per step, never a second charged POST)."""
     return {"step": int(step), "text": str(text or "")[:FRAME_CACHE_CHARS], "where": str(where or ""),
-            "target": str(target or ""), "tool_groups": list(groups or []), "session": str(session or "")}
+            "target": str(target or ""), "tool_groups": list(groups or []), "session": str(session or ""),
+            "tier": str(tier or "full")}
 
 
 _PROOF_ORDER = {"fast": 0, "normal": 1, "strict": 2}
@@ -1122,7 +1123,10 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         if ans.get("refused"):
             return context_output(payload, str(ans.get("content") or "the frame was not charged"))
         frame = str(ans.get("frame") or ans.get("content") or "")
-        spool.update(step=step, last_frame=frame_cache_entry(step, frame, where, "", [], sess))
+        # the tier the kernel built (frame pipeline F2: the hook's door answers the P0 block only) -- the `frame`
+        # tool re-uses only a FULL frame of the step, never a P0 one
+        spool.update(step=step, last_frame=frame_cache_entry(step, frame, where, "", [], sess,
+                                                             str(ans.get("tier") or "full")))
         told = [t for t in (spool.state().get("told") or []) if t.get("kind") == "system"][-TOLD_MAX:]
         if len(frame) > HOOK_FRAME_CHARS:
             told.append({"kind": "frame_cut", "text": str(HOOK_FRAME_CHARS)})
