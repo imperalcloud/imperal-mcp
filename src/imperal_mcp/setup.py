@@ -19,9 +19,9 @@ from .exoskeleton import EXOSKELETON_INSTRUCTIONS
 SHELLS = ("claude", "codex", "antigravity", "gemini")
 _START, _END = "<!-- IMPERAL-MCP:START -->", "<!-- IMPERAL-MCP:END -->"
 _TOML_START, _TOML_END = "# >>> imperal-mcp (managed: `imperal-mcp setup --remove` takes it away)", "# <<< imperal-mcp"
-_OURS = re.compile(r"imperal[-_]mcp\S* hook (session-start|prompt|post-tool|stop)\b")
+_OURS = re.compile(r"imperal[-_]mcp\S* hook (session-start|prompt|pre-tool|post-tool|stop)\b")
 # seconds (Gemini CLI: milliseconds): a frame may take its time, a tool call never waits
-_TIMEOUT = {"session-start": 20, "prompt": 90, "post-tool": 10, "stop": 90}
+_TIMEOUT = {"session-start": 20, "prompt": 90, "post-tool": 10, "stop": 90, "pre-tool": 15}
 
 
 def _exe() -> tuple[str, list]:
@@ -185,6 +185,9 @@ def _claude(home: str, remove: bool) -> dict:
     _save(cfg, _set_server(data, "mcpServers", remove))
     st["hooks"] = _set_hooks(st.get("hooks"), {"SessionStart": ("session-start", None),
                                                "UserPromptSubmit": ("prompt", None),
+                                               # the pre-call gate (frame pipeline PG): a read is decided on this
+                                               # machine, anything above it by the kernel before the call runs
+                                               "PreToolUse": ("pre-tool", "*"),
                                                "PostToolUse": ("post-tool", "*"),
                                                # a failed call (a non-zero exit, a tool error) is its own event: without
                                                # it no failed test run reached the kernel (live 2026-11-07)

@@ -185,7 +185,7 @@ def run_claude_hook(
     return out
 
 
-HOOK_EVENTS = ("session-start", "prompt", "post-tool", "stop")
+HOOK_EVENTS = ("session-start", "prompt", "pre-tool", "post-tool", "stop")
 
 
 _EDITING = re.compile(r"(?i)^(?:edit|multiedit|write|write_file|replace|apply_patch|create_file|str_replace)$")

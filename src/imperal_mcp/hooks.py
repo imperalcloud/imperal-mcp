@@ -727,6 +727,10 @@ def run_hook(event: str, payload: dict, gateway=None) -> dict | None:
     try:
         return _run(event, normalize(payload if isinstance(payload, dict) else {}), gateway or _Gateway())
     except Exception:
+        if event == "pre-tool" and isinstance(payload, dict) and local_level(payload) != 0:
+            # the gate never fails open: a call that is not a plain read is put to the person when the gate itself
+            # broke (frame pipeline PG)
+            return _decision(payload, "ask", "Imperal: the pre-call check failed -- confirm this call yourself.")
         return None
 
 
@@ -1029,6 +1033,77 @@ def _final_recording(spool: "Spool", gateway, body: dict, st: dict, wait: float)
     return got
 
 
+# ── the pre-call gate (frame pipeline PG) ──────────────────────────────────────────────────────────────────────────
+# The kernel stays the ONE judge of what a call does (effect_of / safety_level, 2026-12-05): this machine decides level
+# 0 only by tool NAME -- the shell's own read tools and imperal-mcp's tools the SDK contract marks "read". Everything
+# else (Bash, Edit, Write, WebFetch, Task, any other MCP tool) goes to the kernel's door.
+_SHELL_READ_TOOLS = {"read", "grep", "glob", "ls", "notebookread"}
+GATE_TIMEOUT_S = 6.0
+
+
+def _contract_reads() -> frozenset:
+    try:
+        from imperal_sdk.tool_contract import names_by_effect
+        return frozenset(names_by_effect("read", "mcp"))
+    except Exception:
+        return frozenset()
+
+
+def local_level(payload: dict) -> int | None:
+    """0 for a read by its tool name (no parsing, no second judge); None = the kernel decides."""
+    name = str(payload.get("tool_name") or "")
+    if _IMPERAL_TOOL.match(name):
+        return 0 if _IMPERAL_TOOL.sub("", name) in _contract_reads() else None
+    return 0 if name.lower() in _SHELL_READ_TOOLS else None
+
+
+def _decision(payload: dict, word: str, reason: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": _event(payload) or "PreToolUse", "permissionDecision": word,
+                                   "permissionDecisionReason": reason}}
+
+
+def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
+    """Level 0 passes with no network; above it the kernel's door decides allow / ask / deny (the passport chain, the
+    Guide's verdict of this step, TWO-STEP with a CONFIRM token at level >= 2). A gateway without the door (404) leaves
+    the call to the shell as before; an unreachable kernel makes the shell ask the person -- never fail-open."""
+    level = local_level(payload)
+    if level == 0 or _shell(payload) != "claude":
+        return None
+    if gateway_knows("no_gate"):
+        return None
+    st = spool.state()
+    me = str(st.get("me") or "")
+    door = getattr(gateway, "gate", None)
+    if not me or door is None:
+        return None
+    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    body = {"session_id": mcp_session(me, str(payload.get("session_id") or "default")), "step": int(st.get("step") or 0),
+            "call": {"tool": str(payload.get("tool_name") or ""), "args": {k: str(v)[:2000] for k, v in inp.items()}}}
+    try:
+        got = door(body) or {}
+    except Exception as exc:
+        if getattr(exc, "status_code", None) in (404, 405):
+            learn_gateway("no_gate")                      # this gateway has no door yet: the shell decides, as before
+            return None
+        return _decision(payload, "ask", "Imperal: the kernel cannot be reached to check this call -- confirm it "
+                                         "yourself (it is not a plain read).")
+    word = str(got.get("decision") or "").lower()
+    why = " ".join(str(got.get("why") or "").split())[:400]
+    lvl = got.get("level")
+    head = f"Imperal (level {lvl}): " if isinstance(lvl, int) else "Imperal: "
+    if word == "deny":
+        return _decision(payload, "deny", head + (why or "the kernel refuses this call"))
+    if word == "ask":
+        code = str(got.get("confirm_code") or "").strip()
+        if code and re.fullmatch(r"[A-Za-z0-9]{4,12}", code):
+            # TWO-STEP (level >= 2): only the person's NEXT message "CONFIRM <code>" allows exactly this call, once --
+            # the shell's own yes is not taken as their confirmation in a mode that approves by itself
+            return _decision(payload, "deny", head + (why or "this call needs the person's confirmation") +
+                             f" -- ask the person to write: CONFIRM {code}")
+        return _decision(payload, "ask", head + (why or "confirm this call"))
+    return None                                           # allow: the shell's own rules stay in force
+
+
 def _final_wait(began: float) -> float:
     """The seconds the final's check may take: what is left of the stop hook's budget after the record."""
     return max(FINAL_WAIT_MIN_S, STOP_BUDGET_S - (time.monotonic() - began))
@@ -1138,6 +1213,8 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
     agent = str(payload.get("agent_id") or "")
     if event in ("prompt", "session-start") and payload.get("cwd"):
         spool.update(shell_cwd=str(payload["cwd"]))      # where the turn's first command starts
+    if event == "pre-tool":
+        return pre_tool_gate(payload, spool, gateway)
     if event == "post-tool" and agent:
         # a subagent's call (Claude Code sends agent_id only for those): its own spool and kernel session, never the
         # parent's task facts (live 2026-11-08: a subagent's grep became the parent's "last check" at the final)
@@ -1356,6 +1433,10 @@ class _Gateway:
 
     def record(self, body: dict) -> dict:
         return self._call("POST", "/v1/memory/frame/record", body, timeout=25.0) or {}
+
+    def gate(self, body: dict) -> dict:
+        """The pre-call door (frame pipeline PG): {decision: allow|ask|deny, level, why}."""
+        return self._call("POST", "/v1/memory/frame/gate", body, timeout=GATE_TIMEOUT_S) or {}
 
     def pending(self, conversation: str) -> dict:
         """One queued message for this session (the gateway hands one per call) -- the queue ``imperal-mcp watch``

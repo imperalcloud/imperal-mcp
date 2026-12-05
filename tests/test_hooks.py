@@ -1018,3 +1018,61 @@ def test_a_hold_is_never_skipped_when_the_inbox_fails_or_a_letter_came(spool):
     gw2.boom = True
     out2 = H.run_hook("stop", stop, gateway=gw2)
     assert out2["decision"] == "block" and "KERNEL FACTS" in out2["reason"]
+
+
+class _Gate(_Gateway):
+    def __init__(self, answer=None, exc=None):
+        super().__init__(hold=False)
+        self.answer, self.exc = answer or {}, exc
+
+    def gate(self, body):
+        self._go("gate", body)
+        if self.exc is not None:
+            raise self.exc
+        return self.answer
+
+
+def _pre(tool, inp):
+    return {**CLAUDE_BASH, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp}
+
+
+def test_a_read_by_name_passes_with_no_network_and_anything_else_asks_the_door(spool):
+    """Frame pipeline PG: level 0 by tool name only (the shell's reads, the contract's read tools); the rest -> door."""
+    H.Spool("s1").update(me="imp_u_ME", step=3)
+    gw = _Gate({"decision": "allow", "level": 1})
+    assert H.run_hook("pre-tool", _pre("Read", {"file_path": "/w/a.py"}), gateway=gw) is None
+    assert H.run_hook("pre-tool", _pre("mcp__imperal__outline", {"path": "a.py"}), gateway=gw) is None
+    assert gw.calls == []
+    assert H.run_hook("pre-tool", _pre("Bash", {"command": "ls"}), gateway=gw) is None          # allow: shell rules
+    body = [c[1] for c in gw.calls if c[0] == "gate"][-1]
+    assert body["call"] == {"tool": "Bash", "args": {"command": "ls"}} and body["step"] == 3
+
+
+def test_the_door_s_ask_deny_and_confirm_code_reach_the_shell(spool):
+    H.Spool("s1").update(me="imp_u_ME")
+    out = H.run_hook("pre-tool", _pre("Edit", {"file_path": "a"}), gateway=_Gate({"decision": "ask", "level": 1, "why": "edits a.py"}))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask" and "edits a.py" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    out = H.run_hook("pre-tool", _pre("Bash", {"command": "rm -rf /srv/x"}), gateway=_Gate({"decision": "deny", "level": 4, "why": "destructive on production"}))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny" and "level 4" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    out = H.run_hook("pre-tool", _pre("Bash", {"command": "git push"}), gateway=_Gate({"decision": "ask", "level": 3, "why": "a release", "confirm_code": "K7Q2ZP"}))
+    d = out["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny" and "CONFIRM K7Q2ZP" in d["permissionDecisionReason"]
+
+
+def test_an_unreachable_kernel_asks_the_person_and_a_gateway_without_the_door_changes_nothing(spool):
+    H.Spool("s1").update(me="imp_u_ME")
+    out = H.run_hook("pre-tool", _pre("Bash", {"command": "make deploy"}), gateway=_Gate(exc=RuntimeError("502")))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    from imperal_mcp.client import ImperalError
+    assert H.run_hook("pre-tool", _pre("Bash", {"command": "ls"}), gateway=_Gate(exc=ImperalError("no route", status_code=404))) is None
+    assert H.gateway_knows("no_gate")
+    gw = _Gate({"decision": "deny"})
+    assert H.run_hook("pre-tool", _pre("Bash", {"command": "ls"}), gateway=gw) is None and gw.calls == []
+
+
+def test_the_gate_never_fails_open_when_it_breaks(spool, monkeypatch):
+    H.Spool("s1").update(me="imp_u_ME")
+    monkeypatch.setattr(H, "pre_tool_gate", lambda *a: (_ for _ in ()).throw(RuntimeError("bug")))
+    out = H.run_hook("pre-tool", _pre("Bash", {"command": "make deploy"}), gateway=_Gate())
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert H.run_hook("pre-tool", _pre("Read", {"file_path": "a"}), gateway=_Gate()) is None
