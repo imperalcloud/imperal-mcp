@@ -1083,3 +1083,30 @@ def test_only_an_explicit_allow_passes_the_door(spool, answer):
     H.Spool("s1").update(me="imp_u_ME")
     out = H.run_hook("pre-tool", _pre("Bash", {"command": "make x"}), gateway=_Gate(answer))
     assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_the_door_judges_the_whole_call_and_a_huge_one_is_put_to_the_person(spool):
+    H.Spool("s1").update(me="imp_u_ME")
+    gw = _Gate({"decision": "allow"})
+    long_cmd = "echo " + "x" * 5000
+    assert H.run_hook("pre-tool", _pre("Bash", {"command": long_cmd}), gateway=gw) is None
+    assert [c[1] for c in gw.calls if c[0] == "gate"][-1]["call"]["args"]["command"] == long_cmd     # never cut
+    huge = "echo " + "x" * (H.GATE_ARGS_CHARS + 10)
+    out = H.run_hook("pre-tool", _pre("Bash", {"command": huge}), gateway=_Gate({"decision": "allow"}))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_no_identity_means_the_person_is_asked(spool):
+    class _NoMe(_Gate):
+        def me(self):
+            return ""
+    out = H.run_hook("pre-tool", _pre("Edit", {"file_path": "a"}), gateway=_NoMe({"decision": "allow"}))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_no_gate_is_forgotten_after_its_ttl(spool, monkeypatch):
+    H.learn_gateway("no_gate")
+    assert H.gateway_knows("no_gate", ttl_s=H.NO_GATE_TTL_S)
+    real = H.time.time
+    monkeypatch.setattr(H.time, "time", lambda: real() + H.NO_GATE_TTL_S + 5)
+    assert not H.gateway_knows("no_gate", ttl_s=H.NO_GATE_TTL_S)

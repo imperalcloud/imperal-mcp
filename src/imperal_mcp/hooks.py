@@ -986,12 +986,29 @@ def _caps_path() -> str:
     return os.path.join(spool_dir(), "gateway-caps.json")
 
 
-def gateway_knows(cap: str) -> bool:
-    """What the user's gateway has shown it can do (one file for every session of this machine)."""
+def _gateway_id() -> str:
+    try:
+        from .config import Config
+        return str(Config.from_env().api_url or "")
+    except Exception:
+        return ""
+
+
+def gateway_knows(cap: str, ttl_s: float | None = None) -> bool:
+    """What the user's gateway has shown it can do (one file for every session of this machine), for THIS gateway URL;
+    ``ttl_s``: a learned fact older than that is asked again."""
     try:
         with open(_caps_path(), encoding="utf-8") as f:
-            return bool((json.load(f) or {}).get(cap))
-    except (OSError, ValueError, AttributeError):
+            caps = json.load(f) or {}
+        entry = caps.get(cap)
+        if isinstance(entry, dict):
+            if entry.get("gw") != _gateway_id():
+                return False
+            if ttl_s is not None and time.time() - float(entry.get("at") or 0) > ttl_s:
+                return False
+            return bool(entry.get("v"))
+        return bool(entry) and ttl_s is None
+    except (OSError, ValueError, AttributeError, TypeError):
         return False
 
 
@@ -1004,9 +1021,7 @@ def learn_gateway(cap: str, value: bool = True) -> None:
                     caps = json.load(f) or {}
             except (OSError, ValueError):
                 caps = {}
-            if caps.get(cap) == value:
-                return
-            caps[cap] = value
+            caps[cap] = {"v": bool(value), "at": time.time(), "gw": _gateway_id()}
             tmp = path + ".tmp"
             with _private(tmp, "w") as f:
                 json.dump(caps, f)
@@ -1039,6 +1054,8 @@ def _final_recording(spool: "Spool", gateway, body: dict, st: dict, wait: float)
 # else (Bash, Edit, Write, WebFetch, Task, any other MCP tool) goes to the kernel's door.
 _SHELL_READ_TOOLS = {"read", "grep", "glob", "ls", "notebookread"}
 GATE_TIMEOUT_S = 6.0
+GATE_ARGS_CHARS = 200_000     # the call is sent whole; past this the person confirms it (an allow is for exact bytes)
+NO_GATE_TTL_S = 3600.0        # "this gateway has no door" is asked again after an hour (a door deployed later is found)
 
 
 def _contract_reads() -> frozenset:
@@ -1069,16 +1086,33 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
     level = local_level(payload)
     if level == 0 or _shell(payload) != "claude":
         return None
-    if gateway_knows("no_gate"):
+    if gateway_knows("no_gate", ttl_s=NO_GATE_TTL_S):
+        return None
+    door = getattr(gateway, "gate", None)
+    if door is None:
         return None
     st = spool.state()
     me = str(st.get("me") or "")
-    door = getattr(gateway, "gate", None)
-    if not me or door is None:
-        return None
+    if not me:
+        try:
+            me = str(gateway.me() or "")
+            if me:
+                spool.update(me=me)
+        except Exception:
+            me = ""
+    if not me:   # who the session is cannot be told: the door cannot be asked -- the person is (never fail-open)
+        return _decision(payload, "ask", "Imperal: the session cannot be identified to check this call -- confirm it "
+                                         "yourself.")
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    args = {str(k): v if isinstance(v, (str, int, float, bool)) or v is None else json.dumps(v, ensure_ascii=False,
+                                                                                            default=str)
+            for k, v in inp.items()}
+    if len(json.dumps(args, ensure_ascii=False, default=str)) > GATE_ARGS_CHARS:
+        # the door must judge exactly what will run: an allow for a shortened call would allow different bytes
+        return _decision(payload, "ask", "Imperal: this call is too large for the kernel to check whole -- confirm it "
+                                         "yourself.")
     body = {"session_id": mcp_session(me, str(payload.get("session_id") or "default")), "step": int(st.get("step") or 0),
-            "call": {"tool": str(payload.get("tool_name") or ""), "args": {k: str(v)[:2000] for k, v in inp.items()}}}
+            "call": {"tool": str(payload.get("tool_name") or ""), "args": args}}
     try:
         got = door(body)
     except Exception as exc:
