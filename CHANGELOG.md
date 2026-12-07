@@ -7,6 +7,13 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.31 - 2026-12-07
+
+Windows cross-drive and UNC path safety across workspace and code-search helpers.
+
+- **Safe relative paths on Windows.** `_normalize_search_matches`, `_resolve_in_workspace`, and workspace repository detection now use `imperal_sdk.paths.rel_within` instead of raw `relpath`/`relative_to`, preventing `ValueError: path is on mount ...` crashes when a symlink, drive letter, or UNC share crosses mounts.
+- **Dependency bump.** Requires `imperal-sdk>=6.18.2`.
+
 ## 0.9.30 - 2026-12-05
 
 The hook's short frame is the default, and a watch from a replaced install ends instead of retrying.

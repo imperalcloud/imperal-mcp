@@ -243,7 +243,10 @@ def _normalize_search_matches(
         dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".shadow")]
         for fname in sorted(filenames):
             full_p = Path(dirpath) / fname
-            rel_p = full_p.relative_to(root_path).as_posix()
+            from imperal_sdk.paths import rel_within
+            rel_p = rel_within(str(full_p), str(root_path))
+            if rel_p is None:
+                continue
             if path_glob and not path_matches(rel_p, path_glob):
                 continue
             try:
@@ -656,9 +659,10 @@ def _resolve_in_workspace(workspace_root: str, path: str) -> tuple[str, str]:
         raise ValueError("'path' argument is required")
     real_root = os.path.realpath(workspace_root)
     full = os.path.realpath(os.path.join(real_root, str(path).strip()))
-    if full != real_root and not full.startswith(real_root + os.sep):
+    from imperal_sdk.paths import rel_within
+    rel = rel_within(full, real_root)
+    if rel is None:
         raise OutsideWorkspaceError(f"path '{path}' is outside workspace '{real_root}'")
-    rel = os.path.relpath(full, real_root).replace(os.sep, "/")
     return full, rel
 
 
@@ -2543,7 +2547,10 @@ class ExoskeletonRuntime:
             if not (up and _is_repository(up)):
                 raise NotARepositoryError(f"{ws} is not a repository (no .git, no project manifest) -- pass root=<a "
                                           "repository inside it>")
-            sub = os.path.relpath(ws, up).replace(os.sep, "/")
+            from imperal_sdk.paths import rel_within
+            sub = rel_within(ws, up)
+            if sub is None:
+                raise NotARepositoryError(f"{ws} is not inside repository {up}")
             path_glob = f"{sub}/{path_glob}" if path_glob else f"{sub}/*"
             ws = up
         _ensure_webbee_importable()
