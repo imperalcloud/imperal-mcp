@@ -405,6 +405,7 @@ def build_server(client: ImperalClient, workspace: str | None = None) -> FastMCP
     async def task(goal: str, items: list[dict] | None = None, root: str | None = None) -> dict:
         """Declare what you were asked and your plan as items {content, status: pending|in_progress|completed}. The
         kernel marks an item proven only by what it measured (a diff, a check that exits 0, a sourced finding).
+        An item that starts only after others: depends_on = [n, ...], the item numbers the frame shows.
         Needs login."""
         return await _exo_call(exo.task, goal=goal, items=items or [], root=root)
 

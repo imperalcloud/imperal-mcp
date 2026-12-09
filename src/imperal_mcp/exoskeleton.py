@@ -774,7 +774,7 @@ memory, so you read less, miss fewer callers and make up no names.
    Call `frame` only when it says the step needs more, or no hook ran here - not after every change.
    Needs an account: `login` gives a link and a code to show the user, once.
 2. `task(goal, items)` - your plan; an item closes only by a proof the kernel saw (a diff, a check that exits 0, a
-   sourced finding). One that waits or cannot finish: blocked or cancelled, blocked_on = what for.
+   sourced finding). Waiting/stopped: blocked or cancelled, blocked_on = why; after others: depends_on = [n].
 3. Code, no account needed: `orient(query)` -> `outline(path)` -> `read_symbol(path, name | "L120-180")`;
    `search_code` for a definition, `grep_code` for exact text, `graph_slice`, `contract_slice`, `repo_profile`,
    `coding_context`; `impact_of_change(symbols)` before editing shared code, `check_syntax` after. root = the
