@@ -1270,6 +1270,13 @@ def pre_tool_gate(payload: dict, spool: "Spool", gateway) -> dict | None:
             # TWO-STEP (level >= 2): only the person's NEXT message "CONFIRM <code>" allows exactly this call, once --
             # the shell's own yes is not taken as their confirmation in a mode that approves by itself
             ask = "" if f"CONFIRM {code}" in why else f" -- ask the person to write: CONFIRM {code}"
+            # Decision v1 (2026-12-11): the same request also waits for the person on every device (panel, desktop,
+            # phone, watch, Telegram). Their approval there allows exactly this call once; it reaches the session as
+            # a message, and the door then answers this same call with allow + confirmed. The code stays the fallback.
+            did = str(got.get("decision_id") or "").strip()
+            if did and re.fullmatch(r"[A-Za-z0-9_-]{4,64}", did):
+                ask += (f" (or they approve it on any of their devices, request {did}; when the approval arrives, run "
+                        "exactly this call again)")
             return _decision(payload, "deny", head + (why or "this call needs the person's confirmation") + ask)
         return _decision(payload, "ask", head + (why or "confirm this call"))
     if word == "allow":

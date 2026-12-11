@@ -1064,6 +1064,22 @@ def test_the_door_s_ask_deny_and_confirm_code_reach_the_shell(spool):
     assert d["permissionDecision"] == "deny" and "CONFIRM K7Q2ZP" in d["permissionDecisionReason"]
 
 
+def test_a_code_gate_also_names_the_device_request_and_an_approved_retry_passes(spool):
+    """Decision v1: the person may approve on any device; the retried same call comes back allow + confirmed."""
+    H.Spool("s1").update(me="imp_u_ME")
+    ask = {"decision": "ask", "level": 3, "why": "a release", "confirm_code": "K7Q2ZP", "decision_id": "dec_9f2A"}
+    d = H.run_hook("pre-tool", _pre("Bash", {"command": "git push"}), gateway=_Gate(ask))["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny"
+    assert "CONFIRM K7Q2ZP" in d["permissionDecisionReason"] and "request dec_9f2A" in d["permissionDecisionReason"]
+    # a malformed id is never echoed into the shell's text
+    bad = dict(ask, decision_id="x; rm -rf /")
+    d = H.run_hook("pre-tool", _pre("Bash", {"command": "git push"}), gateway=_Gate(bad))["hookSpecificOutput"]
+    assert "request" not in d["permissionDecisionReason"] and "CONFIRM K7Q2ZP" in d["permissionDecisionReason"]
+    # after the approval on a device the door allows exactly this call: the shell's own rules stay in force
+    ok = {"decision": "allow", "level": 3, "confirmed": True, "saw": {"dropped": [], "masked": False}}
+    assert H.run_hook("pre-tool", _pre("Bash", {"command": "git push"}), gateway=_Gate(ok)) is None
+
+
 def test_an_unreachable_kernel_asks_the_person_and_a_gateway_without_the_door_changes_nothing(spool):
     H.Spool("s1").update(me="imp_u_ME")
     out = H.run_hook("pre-tool", _pre("Bash", {"command": "make deploy"}), gateway=_Gate(exc=RuntimeError("502")))
