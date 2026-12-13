@@ -138,11 +138,18 @@ class Autopilot:
 _AUTOPILOT = Autopilot()  # per-process session state
 
 
+CONSENT_CHOICES = ("approve_once", "autopilot", "reject")
+
+
 class _DestructiveConsent(BaseModel):
-    decision: Literal["approve_once", "autopilot", "reject"] = Field(
+    # A plain str with an enum in its JSON schema: an MCP elicitation schema takes primitive fields only, and a
+    # Literal is refused before the person is ever asked ("must be a primitive type"), so no destructive tool could
+    # run (2026-12-13). The choice is checked again in _consent_from_elicit: anything else is a refusal.
+    decision: str = Field(
         description=("approve_once = run this ONE destructive operation; "
                      "autopilot = run this AND stop asking for the rest of this session; "
-                     "reject = do not run"))
+                     "reject = do not run"),
+        json_schema_extra={"enum": list(CONSENT_CHOICES)})
 
 
 def _consent_from_elicit(result: Any) -> str:

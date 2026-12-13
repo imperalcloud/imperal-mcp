@@ -7,6 +7,14 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.32 - 2026-12-13
+
+A destructive tool asks the person again, and a code-gated call names the device request.
+
+- **Deleting works again.** The consent question of a destructive tool (`run_write_tool`) was refused by the MCP host before the person was asked ("Elicitation schema field 'decision' must be a primitive type"): its `decision` was a `Literal`. It is a plain string with its three choices as an `enum`; anything else is still a refusal.
+- **A code-gated call names the device request** the person can approve.
+- **`depends_on`** is documented in the task tool and the exoskeleton instructions.
+
 ## 0.9.31 - 2026-12-07
 
 Windows cross-drive and UNC path safety across workspace and code-search helpers.
