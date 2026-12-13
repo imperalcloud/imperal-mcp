@@ -7,6 +7,13 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.33 - 2026-12-13
+
+Signing in by code shows a QR, and the approving page names who asks.
+
+- **A QR in the terminal.** `imperal-mcp login` draws a QR of the link with the code already in it (scan it with a phone), and prints that link too; the plain code stays for typing. New dependency: `segno` (pure Python).
+- **Who asks to sign in.** The sign-in request names this app (`cli`), its version, this computer and its system, so the panel's approving page shows them before you approve.
+
 ## 0.9.32 - 2026-12-13
 
 A destructive tool asks the person again, and a code-gated call names the device request.

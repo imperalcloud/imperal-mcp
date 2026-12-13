@@ -305,12 +305,50 @@ async def _refresh_and_save(cfg, creds: dict, force: bool) -> str:
 # browser (even on a phone), enters the code, and the terminal polls until it
 # receives tokens. No loopback callback, so it works identically remote & local.
 
+def qr_text(url: str) -> str:
+    """The link as a QR code in the terminal (two rows per character), or "" when it cannot be drawn."""
+    try:
+        import io
+
+        import segno
+        buf = io.StringIO()
+        segno.make(url, error="m").terminal(out=buf, compact=True, border=2)
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001 -- the link and the code still sign in
+        return ""
+
+
 def _default_prompt(user_code: str, verification_uri: str, verification_uri_complete: str) -> None:
     print()
-    print("  To sign in, open this URL in any browser:")
-    print(f"    {verification_uri}")
-    print(f"  and enter the code:  {user_code}")
+    qr = qr_text(verification_uri_complete)
+    if qr:
+        print("  Scan with your phone to sign in (the code is already in the link):")
+        print(qr)
+    print("  Or open this link in any browser:")
+    print(f"    {verification_uri_complete}")
+    print(f"  or open {verification_uri} and enter the code:  {user_code}")
     print()
+
+
+def client_info() -> dict:
+    """Who asks to sign in, as the approving page shows it: this app, its version, this computer and its system."""
+    import platform
+    import socket
+    try:
+        from importlib.metadata import version
+        app_version = version("imperal-mcp")
+    except Exception:  # noqa: BLE001
+        app_version = None
+    system = platform.system()
+    os_name = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(system, system or None)
+    os_version = platform.mac_ver()[0] if system == "Darwin" else platform.release()
+    try:
+        device = socket.gethostname()
+    except Exception:  # noqa: BLE001
+        device = None
+    clip = lambda v, n: (str(v)[:n] or None) if v else None  # noqa: E731
+    return {"client_kind": "cli", "device_name": clip(device, 80), "os_name": clip(os_name, 40),
+            "os_version": clip(os_version, 40), "app_version": clip(app_version, 40)}
 
 
 def _json_or_none(resp) -> dict | None:
@@ -337,7 +375,8 @@ async def login_device(cfg, *, on_prompt=None, open_browser: bool = True) -> str
         try:
             resp = await cli.post(
                 f"{cfg.api_url}/v1/auth/cli/device/authorize",
-                json={"code_challenge": challenge, "code_challenge_method": "S256"},
+                # who asks, so the approving page names this terminal, its version and this computer (2026-12-13)
+                json={"code_challenge": challenge, "code_challenge_method": "S256", **client_info()},
             )
         except (httpx.HTTPError, OSError) as exc:      # the network, said as a sign-in failure, never a raw traceback
             raise RuntimeError(f"could not reach {cfg.api_url} to start the sign-in ({type(exc).__name__}) "
