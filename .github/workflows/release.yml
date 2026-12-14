@@ -8,12 +8,13 @@
 #          (registry verifies ownership via the mcp-name marker in the PyPI README,
 #          so PyPI must be live first; a short poll is included after upload).
 #
-# Secrets required:
-#   PYPI_API_TOKEN  — standard Imperal PyPI account API token (already set on repo)
+# Secrets required: none. PyPI is reached by Trusted Publishing (12-14): PyPI trusts this repository's release.yml
+# through GitHub's OIDC identity, no API token exists, and every file gets a PEP 740 attestation naming this
+# repository and workflow.
 #
-# Permissions required (no extra secrets for MCP Registry — GitHub OIDC is used):
+# Permissions required:
 #   contents: write   — to push the v<version> tag
-#   id-token: write   — for GitHub OIDC auth to the MCP Registry
+#   id-token: write   — GitHub OIDC: Trusted Publishing to PyPI and auth to the MCP Registry
 #
 # NOTE: the old tag-triggered publish.yml is now superseded by this workflow.
 # It is retained as publish.yml but will never fire for new versions because
@@ -92,12 +93,12 @@ jobs:
         if: steps.guard.outputs.skip == 'false'
         run: python -m build
 
-      # ── 5. Publish to PyPI (API token) ────────────────────────────────────
+      # ── 5. Publish to PyPI (Trusted Publishing, attested) ─────────────────
       - name: Publish to PyPI
         if: steps.guard.outputs.skip == 'false'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          attestations: true
 
       # ── 6. Create + push git tag (record) ────────────────────────────────
       - name: Create and push version tag
