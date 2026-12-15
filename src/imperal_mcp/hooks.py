@@ -231,8 +231,14 @@ class Spool:
             return {}
 
     def update(self, **fields: Any) -> dict:
+        return self.change(lambda st: fields)
+
+    def change(self, fn) -> dict:
+        """Read, change and write the state under one lock: ``fn(state)`` gives the fields to set. Two hooks of one
+        turn running at once never lose each other's write."""
         with _locked(self.base):
-            st = {**self.state(), **fields}
+            cur = self.state()
+            st = {**cur, **(fn(cur) or {})}
             tmp = self.base + ".state.tmp"
             with _private(tmp, "w") as f:
                 json.dump(st, f)
@@ -1378,6 +1384,54 @@ def sync_moved_hosts(spool: "Spool", items: list) -> int:
     return started
 
 
+CALLS_STARTED_KEPT = 64        # the calls a session keeps open between their two hooks
+CALLS_STARTED_TTL_S = 3600     # a start older than this belongs to no live call: dropped at the next start
+
+
+def _call_started(spool: "Spool", payload: dict) -> None:
+    """The pre-call hook keeps the call's start (``call_facts.start``) by its id, for the post-call hook. Never stops
+    the hook."""
+    from imperal_mcp import call_facts
+    cid = str(payload.get("tool_use_id") or "")
+    if not cid:
+        return
+    with contextlib.suppress(Exception):
+        path = call_facts.write_path(str(payload.get("tool_name") or ""), payload.get("tool_input"),
+                                     str(payload.get("cwd") or ""))
+        began = call_facts.start(path)
+
+        def _add(st: dict) -> dict:
+            now = began.get("at", 0)
+            open_ = {k: v for k, v in (st.get("calls_started") or {}).items()
+                     if isinstance(v, dict) and now - float(v.get("at") or 0) < CALLS_STARTED_TTL_S}
+            open_[cid] = began
+            return {"calls_started": dict(list(open_.items())[-CALLS_STARTED_KEPT:])}
+        spool.change(_add)
+
+
+def _call_ended(spool: "Spool", payload: dict, items: list) -> list:
+    """The call's own facts (``call_facts.finish``: its time, and ``created`` for a write) on its item -- one source
+    of a step's time with Webbee's executor. A call whose start was not kept carries none (never a made-up time)."""
+    from imperal_mcp import call_facts
+    cid = str(payload.get("tool_use_id") or "")
+    if not cid or not items:
+        return items
+    try:
+        got: dict = {}
+
+        def _take(st: dict) -> dict:
+            open_ = dict(st.get("calls_started") or {})
+            got["started"] = open_.pop(cid, None)
+            return {"calls_started": open_}
+        spool.change(_take)
+        started = got.get("started")
+    except Exception:
+        return items
+    facts = call_facts.finish(started, wrote=call_facts.write_path(str(payload.get("tool_name") or ""),
+                                                                   payload.get("tool_input")) is not None)
+    return [dict(i, **facts) if k == 0 else i for k, i in enumerate(items)] if facts else items
+
+
 STEP_SECONDS_MAX = 3600.0      # a gap longer than an hour is a pause, not a call's time
 
 
@@ -1407,15 +1461,16 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
     if event in ("prompt", "session-start") and payload.get("cwd"):
         spool.update(shell_cwd=str(payload["cwd"]))      # where the turn's first command starts
     if event == "pre-tool":
+        _call_started(spool, payload)
         return pre_tool_gate(payload, spool, gateway)
     if event == "post-tool" and agent:
         # a subagent's call (Claude Code sends agent_id only for those): its own spool and kernel session, never the
         # parent's task facts (live 2026-11-08: a subagent's grep became the parent's "last check" at the final)
         sub = Spool(_agent_session(shell_session, agent))
-        sub.add_items(tool_items(_started_in(sub, payload)))
+        sub.add_items(_call_ended(spool, payload, tool_items(_started_in(sub, payload))))
         return None
     if event == "post-tool":
-        items = _timed(spool, tool_items(_started_in(spool, payload)))
+        items = _timed(spool, _call_ended(spool, payload, tool_items(_started_in(spool, payload))))
         spool.add_items(items)
         with contextlib.suppress(Exception):
             sync_moved_hosts(spool, items)      # a code map follows a commit made over ssh; never stops the hook
