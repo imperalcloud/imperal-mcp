@@ -203,10 +203,27 @@ def _remember_refused(token: str) -> None:
 
 
 async def _refresh(api_url: str, refresh_token: str) -> dict:
+    from . import pop
+
     try:
         async with httpx.AsyncClient(timeout=30) as cli:
-            resp = await cli.post(f"{api_url}/v1/auth/refresh",
-                                  json={"refresh_token": refresh_token})
+            payload: dict = {
+                "refresh_token": refresh_token,
+                "device_id": pop.get_device_id(),
+            }
+            pq_kem = await pop.fetch_kem_binding(api_url, client=cli)
+            if pq_kem:
+                payload["pq_kem"] = pq_kem
+            raw_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            headers = {
+                "Content-Type": "application/json",
+                **pop.pop_headers("POST", "/v1/auth/refresh", raw_body),
+            }
+            resp = await cli.post(
+                f"{api_url}/v1/auth/refresh",
+                content=raw_body,
+                headers=headers,
+            )
     except httpx.HTTPError as e:
         raise TransientAuthError(f"refresh transport error: {type(e).__name__}") from e
     if resp.status_code == 401:
@@ -370,13 +387,19 @@ async def login_device(cfg, *, on_prompt=None, open_browser: bool = True) -> str
     """
     show = on_prompt or _default_prompt
     verifier, challenge = gen_pkce()
+    from . import pop
 
     async with httpx.AsyncClient(timeout=30) as cli:
         try:
             resp = await cli.post(
                 f"{cfg.api_url}/v1/auth/cli/device/authorize",
                 # who asks, so the approving page names this terminal, its version and this computer (2026-12-13)
-                json={"code_challenge": challenge, "code_challenge_method": "S256", **client_info()},
+                json={
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "device_id": pop.get_device_id(),
+                    **client_info(),
+                },
             )
         except (httpx.HTTPError, OSError) as exc:      # the network, said as a sign-in failure, never a raw traceback
             raise RuntimeError(f"could not reach {cfg.api_url} to start the sign-in ({type(exc).__name__}) "
@@ -402,9 +425,17 @@ async def login_device(cfg, *, on_prompt=None, open_browser: bool = True) -> str
             if time.monotonic() >= deadline:
                 raise RuntimeError("login timed out — re-run the command to try again.")
             try:
+                token_body = json.dumps(
+                    {"device_code": device_code, "code_verifier": verifier},
+                    separators=(",", ":"),
+                ).encode("utf-8")
                 poll = await cli.post(
                     f"{cfg.api_url}/v1/auth/cli/device/token",
-                    json={"device_code": device_code, "code_verifier": verifier},
+                    content=token_body,
+                    headers={
+                        "Content-Type": "application/json",
+                        **pop.pop_headers("POST", "/v1/auth/cli/device/token", token_body),
+                    },
                 )
             except httpx.HTTPError:
                 await asyncio.sleep(interval)       # the network blinked: the code is still valid, ask again
@@ -446,8 +477,13 @@ async def login_device(cfg, *, on_prompt=None, open_browser: bool = True) -> str
 
 
 async def _whoami_email(api_url: str, access_token: str) -> str:
+    from . import pop
+
     async with httpx.AsyncClient(timeout=20) as cli:
-        resp = await cli.get(f"{api_url}/v1/auth/me", headers={"Authorization": f"Bearer {access_token}"})
+        resp = await cli.get(
+            f"{api_url}/v1/auth/me",
+            headers=pop.auth_headers(access_token, "GET", "/v1/auth/me"),
+        )
     if resp.status_code == 200:
         return resp.json().get("email", "(unknown)")
     return "(unknown)"
@@ -455,13 +491,23 @@ async def _whoami_email(api_url: str, access_token: str) -> str:
 
 async def logout(cfg) -> None:
     """Revoke the stored refresh token (best-effort), then delete the creds file."""
+    from . import pop
+
     creds = load_creds()
     if creds and creds.get("refresh_token"):
         try:
+            logout_body = json.dumps(
+                {"refresh_token": creds["refresh_token"]},
+                separators=(",", ":"),
+            ).encode("utf-8")
             async with httpx.AsyncClient(timeout=20) as cli:
                 await cli.post(
                     f"{cfg.api_url}/v1/auth/logout",
-                    json={"refresh_token": creds["refresh_token"]},
+                    content=logout_body,
+                    headers={
+                        "Content-Type": "application/json",
+                        **pop.pop_headers("POST", "/v1/auth/logout", logout_body),
+                    },
                 )
         except httpx.HTTPError:
             pass  # best-effort server revoke; always wipe local creds

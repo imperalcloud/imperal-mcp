@@ -46,16 +46,23 @@ class ImperalClient:
             self._token_provider = _stored
 
     async def _headers(self) -> dict[str, str]:
+        from .pop import bearer_headers
+
         token = await self._token_provider()
         if not token:
             raise ImperalAuthError("no Imperal token — run `imperal-mcp login` or set IMPERAL_TOKEN")
-        return {"Authorization": f"Bearer {token}"}
+        return bearer_headers(token)
 
     async def _request(self, method: str, path: str, *, json: Any = None, params: dict | None = None,
                        timeout: float = 60) -> Any:
+        from .pop import async_pop_request_hook
+
         url = f"{self._cfg.api_url}{path}"
         headers = await self._headers()
-        async with httpx.AsyncClient(timeout=timeout) as cli:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            event_hooks={"request": [async_pop_request_hook]},
+        ) as cli:
             resp = await cli.request(method, url, json=json, params=params, headers=headers)
         if resp.status_code >= 400:
             raise ImperalError(f"{method} {path} -> {resp.status_code}: {resp.text[:300]}", status_code=resp.status_code)

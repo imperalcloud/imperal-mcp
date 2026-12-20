@@ -1,6 +1,6 @@
 [project]
 name = "imperal-mcp"
-version = "0.9.34"
+version = "0.9.35"
 readme = "README.md"
 description = "The exoskeleton for your AI coding agent: memory across sessions, a live code map, undo for every change and a fact check of every name, file and number it states. MCP server for Claude Code, Cursor, Codex, Gemini CLI."
 requires-python = ">=3.7"
@@ -31,6 +31,9 @@ dependencies = [
     'imperal-sdk>=6.18.2; python_version >= "3.10"',
     'httpx>=0.27; python_version >= "3.10"',
     'segno>=1.6; python_version >= "3.10"',
+    'cryptography>=44.0.0; python_version >= "3.10"',
+    'dilithium-py>=1.5.1; python_version >= "3.10"',
+    'kyber-py>=1.2.0; python_version >= "3.10"',
     'uv>=0.4; python_version >= "3.8" and python_version < "3.10"',
 ]
 

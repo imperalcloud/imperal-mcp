@@ -43,7 +43,12 @@ class _Door:
     async def _get_http(self):
         if self._http is None:
             import httpx
-            self._http = httpx.AsyncClient(timeout=None, limits=httpx.Limits(max_keepalive_connections=8))
+            from .pop import async_pop_request_hook
+            self._http = httpx.AsyncClient(
+                timeout=None,
+                limits=httpx.Limits(max_keepalive_connections=8),
+                event_hooks={"request": [async_pop_request_hook]},
+            )
         return self._http
 
     async def handle(self, req: dict) -> dict:
