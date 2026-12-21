@@ -7,6 +7,13 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.37 — 2026-12-21
+
+Unified zero-trust session refresh (`TokenManager`) and client identity headers via `imperal-sdk>=6.19.1`.
+
+- **Single-owner `TokenManager` (`imperal_sdk.auth.session`).** `imperal_mcp.auth` now delegates cross-process token locking, single-flight refresh, `/.well-known/auth-config` discovery, and retry/backoff taxonomy directly to `imperal-sdk>=6.19.1`, removing duplicated refresh loops and file-lock code.
+- **Canonical `client_meta_headers` (`X-Imperal-*`).** All gateway auth/MCP requests attach unified device, surface, client, and protocol metadata headers from `imperal_sdk.auth`, ensuring accurate local/remote/cloud classification in unified live-agents views.
+
 ## 0.9.36 — 2026-12-21
 
 Canonical `imperal-sdk>=6.19.0` unification for zero-trust auth, refresh taxonomy, steering, and live-agents metadata.

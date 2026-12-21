@@ -146,24 +146,17 @@ def client_meta_headers(
     surface: str = "",
     client_name: str = "",
 ) -> dict[str, str]:
-    """Canonical live-agents inventory headers read by gateway ``live_agents.extract_client_meta``."""
-    hdrs: dict[str, str] = {}
-    eff_surface = (os.getenv("IMPERAL_SURFACE") or surface or "").strip()[:40]
-    eff_client = (os.getenv("IMPERAL_CLIENT_NAME") or client_name or "").strip()[:80]
-    if eff_surface:
-        hdrs["X-Surface"] = eff_surface
-    if eff_client:
-        hdrs["X-Client-Name"] = eff_client
+    """Thin adapter over canonical ``imperal_sdk.auth.client_meta_headers``."""
+    from imperal_sdk.auth.session import client_meta_headers as _sdk_client_meta_headers
+
+    did = ""
     try:
         did = get_device_id()
-        if did:
-            hdrs["X-Device-Id"] = did[:128]
     except Exception:  # noqa: BLE001 -- never break requests if PoP path is unreadable
-        pass
-    try:
-        host = (socket.gethostname() or "").strip()[:120]
-        if host:
-            hdrs["X-Device-Name"] = host
-    except Exception:  # noqa: BLE001
-        pass
-    return hdrs
+        did = ""
+    return _sdk_client_meta_headers(
+        surface=surface,
+        client_name=client_name,
+        device_id=did or None,
+        pop_state_path=pop_state_path(),
+    )
