@@ -279,7 +279,8 @@ async def login_device(cfg, *, on_prompt=None, open_browser: bool = True) -> str
         "X-Imperal-Auth-Protocol": AUTH_PROTOCOL_VERSION,
     }
 
-    async with httpx.AsyncClient(timeout=30) as cli:
+    user_agent = _effective_client_name()
+    async with httpx.AsyncClient(timeout=30, headers={"User-Agent": user_agent}) as cli:
         try:
             resp = await cli.post(
                 f"{cfg.api_url}/v1/auth/cli/device/authorize",
@@ -370,7 +371,7 @@ async def login_device(cfg, *, on_prompt=None, open_browser: bool = True) -> str
 async def _whoami_email(api_url: str, access_token: str) -> str:
     from . import pop
 
-    async with httpx.AsyncClient(timeout=20) as cli:
+    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": _effective_client_name()}) as cli:
         resp = await cli.get(
             f"{api_url}/v1/auth/me",
             headers=pop.auth_headers(access_token, "GET", "/v1/auth/me"),
@@ -391,7 +392,7 @@ async def logout(cfg) -> None:
                 {"refresh_token": creds["refresh_token"]},
                 separators=(",", ":"),
             ).encode("utf-8")
-            async with httpx.AsyncClient(timeout=20) as cli:
+            async with httpx.AsyncClient(timeout=20, headers={"User-Agent": _effective_client_name()}) as cli:
                 await cli.post(
                     f"{cfg.api_url}/v1/auth/logout",
                     content=logout_body,

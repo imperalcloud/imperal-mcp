@@ -32,8 +32,10 @@ class ImperalClient:
     def __init__(self, cfg: Config, token_provider=None):
         self._cfg = cfg
         self._imperal_id: str | None = None
+        self._force_refresh = None
         if token_provider is not None:
             self._token_provider = token_provider
+            self._force_refresh = getattr(token_provider, "force_refresh", None)
         elif cfg.token:
             async def _static() -> str:
                 return cfg.token
@@ -43,7 +45,14 @@ class ImperalClient:
 
             async def _stored():
                 return await auth.ensure_access_token(cfg)
+
+            async def _stored_force_refresh(stale_access_token: str | None = None) -> str:
+                return await auth.ensure_access_token(
+                    cfg, force=True, stale_access_token=stale_access_token
+                )
+
             self._token_provider = _stored
+            self._force_refresh = _stored_force_refresh
 
     async def _headers(self) -> dict[str, str]:
         from .pop import bearer_headers
@@ -53,17 +62,55 @@ class ImperalClient:
             raise ImperalAuthError("no Imperal token — run `imperal-mcp login` or set IMPERAL_TOKEN")
         return bearer_headers(token)
 
+    async def _force_refresh_headers(self, stale_access_token: str | None = None) -> dict[str, str] | None:
+        """Single-flight forced token refresh for 401 retry; returns fresh Bearer headers or None."""
+        if self._force_refresh is None:
+            return None
+        from .pop import bearer_headers
+
+        try:
+            token = await self._force_refresh(stale_access_token)
+        except TypeError:
+            token = await self._force_refresh()
+        if not token:
+            raise ImperalAuthError("no Imperal token — run `imperal-mcp login` or set IMPERAL_TOKEN")
+        return bearer_headers(token)
+
+    @staticmethod
+    def _extract_bearer(headers: dict[str, str]) -> str | None:
+        for k, v in (headers or {}).items():
+            if k.lower() == "authorization" and isinstance(v, str) and v.lower().startswith("bearer "):
+                tok = v[7:].strip()
+                return tok or None
+        return None
+
+    @staticmethod
+    def _user_agent() -> str:
+        from . import auth
+
+        return auth._effective_client_name()
+
     async def _request(self, method: str, path: str, *, json: Any = None, params: dict | None = None,
                        timeout: float = 60) -> Any:
         from .pop import async_pop_request_hook, client_meta_headers
 
         url = f"{self._cfg.api_url}{path}"
-        headers = {**client_meta_headers(client_name="imperal-mcp"), **(await self._headers())}
+        ua = self._user_agent()
+        base_headers = {"User-Agent": ua, **client_meta_headers(client_name=ua)}
+        auth_hdrs = await self._headers()
+        headers = {**base_headers, **auth_hdrs}
         async with httpx.AsyncClient(
             timeout=timeout,
+            headers={"User-Agent": ua},
             event_hooks={"request": [async_pop_request_hook]},
         ) as cli:
             resp = await cli.request(method, url, json=json, params=params, headers=headers)
+            if resp.status_code == 401 and self._force_refresh is not None:
+                stale_tok = self._extract_bearer(auth_hdrs)
+                fresh_auth = await self._force_refresh_headers(stale_tok)
+                if fresh_auth:
+                    retry_headers = {**base_headers, **fresh_auth}
+                    resp = await cli.request(method, url, json=json, params=params, headers=retry_headers)
         if resp.status_code >= 400:
             raise ImperalError(f"{method} {path} -> {resp.status_code}: {resp.text[:300]}", status_code=resp.status_code)
         return resp.json()

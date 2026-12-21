@@ -254,3 +254,37 @@ async def test_operate_forwards_confirmation_bypassed():
     await c.operate("notes", "delete_note", {"id": "n1"}, confirmation_bypassed=True)
     body = json.loads(route.calls.last.request.read().decode())
     assert body["confirmation_bypassed"] is True
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_request_retries_once_on_401_with_stale_token_and_sets_user_agent():
+    state = {"tok": "tok-old", "stale": []}
+
+    async def provider():
+        return state["tok"]
+
+    async def force_refresh(stale_access_token=None):
+        state["stale"].append(stale_access_token)
+        state["tok"] = "tok-fresh"
+        return state["tok"]
+
+    provider.force_refresh = force_refresh
+
+    seen_auth = []
+    seen_ua = []
+
+    def _me(req: httpx.Request) -> httpx.Response:
+        seen_auth.append(req.headers.get("authorization", ""))
+        seen_ua.append(req.headers.get("user-agent", ""))
+        if req.headers.get("authorization") == "Bearer tok-old":
+            return httpx.Response(401, json={"detail": "expired"})
+        return httpx.Response(200, json={"imperal_id": "imp_u_retried"})
+
+    respx.get("http://gw/v1/auth/me").mock(side_effect=_me)
+    c = ImperalClient(Config(api_url="http://gw", token=None), token_provider=provider)
+    assert await c.whoami() == "imp_u_retried"
+    assert state["stale"] == ["tok-old"]
+    assert seen_auth == ["Bearer tok-old", "Bearer tok-fresh"]
+    assert all(ua.startswith("imperal-mcp") for ua in seen_ua)
+

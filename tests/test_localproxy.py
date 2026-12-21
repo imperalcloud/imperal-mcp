@@ -74,3 +74,32 @@ def test_no_server_means_the_hook_calls_the_gateway_itself(short_spool):
     open(L.socket_path(888888), "w").close()                                # a stale file, nothing listening
     with pytest.raises(L.ProxyUnavailable):
         L.request("GET", "/v1/auth/me", pids=[888888])
+
+
+def test_the_door_retries_once_on_401_with_stale_token(short_spool, monkeypatch):
+    seen_auth: list[str] = []
+    refreshed_stale: list[str | None] = []
+
+    class _RefreshingClient:
+        _cfg = _Cfg()
+
+        async def _headers(self):
+            return {"Authorization": "Bearer tok-old"}
+
+        async def _force_refresh_headers(self, stale=None):
+            refreshed_stale.append(stale)
+            return {"Authorization": "Bearer tok-fresh"}
+
+    def handler(req):
+        auth_h = req.headers.get("authorization", "")
+        seen_auth.append(auth_h)
+        if auth_h == "Bearer tok-old":
+            return httpx.Response(401, json={"detail": "expired"})
+        return httpx.Response(200, json={"ok": True})
+
+    _mock(monkeypatch, handler)
+    L.start(_RefreshingClient(), pid=4444)
+    assert L.request("GET", "/v1/auth/me", pids=[4444]) == {"ok": True}
+    assert seen_auth == ["Bearer tok-old", "Bearer tok-fresh"]
+    assert refreshed_stale == ["tok-old"]
+

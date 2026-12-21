@@ -7,6 +7,13 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.38 — 2026-12-22
+
+Single-flight 401 token refresh hardening (`stale_access_token`) and canonical User-Agent headers via `imperal-sdk>=6.19.2`.
+
+- **Single-flight 401 retry without double refresh.** `ImperalClient` and `localproxy` now pass `stale_access_token` into `ensure_access_token(force_refresh=True, stale_access_token=...)` on HTTP 401, preventing sibling processes/threads from revoking a refresh chain already rotated by another process.
+- **Explicit client `User-Agent` everywhere.** Gateway HTTP calls in `client.py`, `localproxy.py`, and `auth.py` now send `imperal-mcp/<version>` (or the configured client name) instead of generic `python-httpx`, keeping gateway audit logs and device/client classification accurate.
+
 ## 0.9.37 — 2026-12-21
 
 Unified zero-trust session refresh (`TokenManager`) and client identity headers via `imperal-sdk>=6.19.1`.

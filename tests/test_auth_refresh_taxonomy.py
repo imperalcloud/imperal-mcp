@@ -17,8 +17,18 @@ from imperal_mcp.auth import NotLoggedInError, TransientAuthError
 @respx.mock
 @pytest.mark.asyncio
 async def test_refresh_401_is_verdict():
-    respx.post("https://x/v1/auth/refresh").mock(return_value=httpx.Response(401))
+    respx.post("https://x/v1/auth/refresh").mock(
+        return_value=httpx.Response(401, json={"code": "token_revoked", "terminal": True})
+    )
     with pytest.raises(NotLoggedInError):
+        await auth._refresh("https://x", "rt")
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_refresh_empty_401_is_transient_not_logout():
+    respx.post("https://x/v1/auth/refresh").mock(return_value=httpx.Response(401, content=b""))
+    with pytest.raises(TransientAuthError):
         await auth._refresh("https://x", "rt")
 
 

@@ -43,9 +43,11 @@ class _Door:
     async def _get_http(self):
         if self._http is None:
             import httpx
+            from . import auth
             from .pop import async_pop_request_hook
             self._http = httpx.AsyncClient(
                 timeout=None,
+                headers={"User-Agent": auth._effective_client_name()},
                 limits=httpx.Limits(max_keepalive_connections=8),
                 event_hooks={"request": [async_pop_request_hook]},
             )
@@ -62,11 +64,30 @@ class _Door:
         except Exception as exc:
             return {"ok": False, "status": 401, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
         http = await self._get_http()
+        url = f"{self._client._cfg.api_url}{path}"
         try:
-            resp = await http.request(method, f"{self._client._cfg.api_url}{path}", json=req.get("json"),
+            resp = await http.request(method, url, json=req.get("json"),
                                       params=req.get("params"), headers=headers, timeout=timeout)
         except Exception as exc:
             return {"ok": False, "status": None, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        if resp.status_code == 401:
+            force_fn = getattr(self._client, "_force_refresh_headers", None)
+            if callable(force_fn):
+                stale_tok = None
+                for k, v in (headers or {}).items():
+                    if k.lower() == "authorization" and isinstance(v, str) and v.lower().startswith("bearer "):
+                        stale_tok = v[7:].strip() or None
+                        break
+                try:
+                    fresh_headers = await force_fn(stale_tok)
+                except Exception as exc:
+                    return {"ok": False, "status": 401, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+                if fresh_headers:
+                    try:
+                        resp = await http.request(method, url, json=req.get("json"),
+                                                  params=req.get("params"), headers=fresh_headers, timeout=timeout)
+                    except Exception as exc:
+                        return {"ok": False, "status": None, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
         if resp.status_code >= 400:
             return {"ok": False, "status": resp.status_code,
                     "error": f"{method} {path} -> {resp.status_code}: {resp.text[:300]}"}
