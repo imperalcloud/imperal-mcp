@@ -7,6 +7,14 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.36 — 2026-12-21
+
+Canonical `imperal-sdk>=6.19.0` unification for zero-trust auth, refresh taxonomy, steering, and live-agents metadata.
+
+- **Single-source PoP & PQ KEM (`imperal_sdk.auth.pop`).** `imperal_mcp.pop` is now a thin adapter over `imperal-sdk>=6.19.0`, eliminating ~300 lines of duplicated ES256+ML-DSA-65 Proof-of-Possession and X25519-MLKEM768 KEM code while keeping `~/.imperal/pop.json` persistence and cross-process machine locking intact.
+- **Canonical 409/401 refresh refusal taxonomy (`imperal_sdk.auth.refresh`).** `_refresh()` retries transient `409 refresh_in_progress` / `claim_race_lost` with jitter and treats only explicit terminal 401 verdicts as re-login required, preventing accidental sign-outs during concurrent token refresh.
+- **Canonical steering & live-agents headers.** Pending-steer/ack paths delegate to `imperal_sdk.steering`, and gateway requests attach `X-Surface`, `X-Client-Name`, `X-Device-Id`, and `X-Device-Name` so active MCP sessions appear accurately in unified live-agents views across Panel, Desktop, and Mobile.
+
 ## 0.9.33 - 2026-12-13
 
 Signing in by code shows a QR, and the approving page names who asks.

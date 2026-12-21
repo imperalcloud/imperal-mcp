@@ -189,3 +189,22 @@ async def test_client_and_localproxy_attach_pop_header():
     assert _decode_b64url_json(req2.headers[pop.POP_HEADER])["device_id"] == _decode_b64url_json(
         req1.headers[pop.POP_HEADER]
     )["device_id"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_client_sends_canonical_live_agents_metadata_headers(monkeypatch):
+    monkeypatch.setenv("IMPERAL_SURFACE", "mcp")
+    monkeypatch.setenv("IMPERAL_CLIENT_NAME", "claude-code")
+    me_route = respx.get("https://gw.test/v1/auth/me").mock(
+        return_value=httpx.Response(200, json={"imperal_id": "imp_u_meta"})
+    )
+    cfg = Config(api_url="https://gw.test", token="jwt.tok")
+    client = ImperalClient(cfg)
+    assert await client.whoami() == "imp_u_meta"
+    req = me_route.calls.last.request
+    assert req.headers["X-Surface"] == "mcp"
+    assert req.headers["X-Client-Name"] == "claude-code"
+    assert req.headers["X-Device-Id"] == pop.get_device_id()
+    assert req.headers.get("X-Device-Name")
+

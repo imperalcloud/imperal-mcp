@@ -46,7 +46,8 @@ def test_the_pins_carry_what_the_frame_needs():
     # 0.9.26: code_index non-indexable filtering, excluded_files reporting, and 422 drift recovery in 6.17.1+
     # 0.9.28: the one masker (secret_mask) with its linear-time fix on hostile input in 6.18.1+
     # 0.9.31: safe Windows cross-drive/UNC paths (imperal_sdk.paths) in 6.18.2+
-    assert "imperal-sdk>=6.18.2" in text and "webbee>=0.7.18" in text and "imperal-sdk[universal-index]>=6.18.2" in text
+    # 0.9.36: canonical zero-trust PoP/PQ, refresh refusal taxonomy, and steering contracts in 6.19.0+
+    assert "imperal-sdk>=6.19.0" in text and "webbee>=0.7.18" in text and "imperal-sdk[universal-index]>=6.19.0" in text
 
 
 def _pyproject_description() -> str:

@@ -55,10 +55,10 @@ class ImperalClient:
 
     async def _request(self, method: str, path: str, *, json: Any = None, params: dict | None = None,
                        timeout: float = 60) -> Any:
-        from .pop import async_pop_request_hook
+        from .pop import async_pop_request_hook, client_meta_headers
 
         url = f"{self._cfg.api_url}{path}"
-        headers = await self._headers()
+        headers = {**client_meta_headers(client_name="imperal-mcp"), **(await self._headers())}
         async with httpx.AsyncClient(
             timeout=timeout,
             event_hooks={"request": [async_pop_request_hook]},

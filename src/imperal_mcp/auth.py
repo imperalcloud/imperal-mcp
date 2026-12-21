@@ -226,11 +226,30 @@ async def _refresh(api_url: str, refresh_token: str) -> dict:
             )
     except httpx.HTTPError as e:
         raise TransientAuthError(f"refresh transport error: {type(e).__name__}") from e
-    if resp.status_code == 401:
+    if resp.status_code == 200:
+        return resp.json()
+
+    from imperal_sdk.auth.refresh import (
+        is_retryable_refresh_response,
+        is_terminal_refresh_response,
+    )
+
+    body = _json_or_none(resp)
+    if is_retryable_refresh_response(resp.status_code, body):
+        raise TransientAuthError(f"refresh retryable: HTTP {resp.status_code}")
+    if is_terminal_refresh_response(resp.status_code, body):
         raise NotLoggedInError("session expired - " + SIGN_IN_HINT)
-    if resp.status_code != 200:
-        raise TransientAuthError(f"refresh failed: HTTP {resp.status_code}")
-    return resp.json()
+    if resp.status_code == 401:
+        # Non-terminal structured 401 (e.g. proxy {"error": "upstream_timeout"} or explicit
+        # terminal=false) is transient; empty or legacy detail-only 401 stays a logout verdict.
+        if isinstance(body, dict) and (
+            body.get("terminal") is False
+            or body.get("retryable") is True
+            or bool(str(body.get("code") or body.get("error") or "").strip())
+        ):
+            raise TransientAuthError(f"refresh non-terminal 401: {body.get('code') or body.get('error')}")
+        raise NotLoggedInError("session expired - " + SIGN_IN_HINT)
+    raise TransientAuthError(f"refresh failed: HTTP {resp.status_code}")
 
 
 # Serializes every in-process refresh attempt. The gateway rotates refresh
@@ -285,6 +304,24 @@ async def _refresh_and_save(cfg, creds: dict, force: bool) -> str:
         raise NotLoggedInError("session expired - " + SIGN_IN_HINT)
     presented = attempted
     try:
+        tok = await _refresh(cfg.api_url, presented)
+    except TransientAuthError as exc:
+        # 409 refresh_in_progress (claim_race_lost): a sibling process or concurrent device
+        # call is rotating right now. Give it a short pause, re-read disk creds, and retry once.
+        if "HTTP 409" not in str(exc):
+            raise
+        await asyncio.sleep(_SIBLING_RETRY_DELAY_S)
+        sibling = load_creds()
+        now2 = time.time()
+        if (
+            not force
+            and sibling
+            and sibling.get("access_token")
+            and sibling.get("access_expires_at", 0) - _REFRESH_SKEW > now2
+        ):
+            return sibling["access_token"]
+        sibling_token = sibling.get("refresh_token") if sibling else None
+        presented = sibling_token or presented
         tok = await _refresh(cfg.api_url, presented)
     except NotLoggedInError:
         # A sibling of an OLDER version (it takes no machine lock) may have won the single-use rotation: give its

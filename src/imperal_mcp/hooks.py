@@ -1703,12 +1703,14 @@ class _Gateway:
         drains; a short wait: a hook never stalls the shell on it. Asked with ack (inbox schema I v1): the item stays in
         flight until acked, and a live reader's lease is answered with ``reader_held_by`` instead of an item; a gateway
         without ack ignores the query and hands the item over as before."""
-        return self._call("GET", f"/v1/agent/sessions/{conversation}/pending-steer?{reader_query(hook_reader())}",
+        from imperal_sdk.steering import pending_steer_path
+        return self._call("GET", pending_steer_path(conversation, reader=hook_reader()),
                           timeout=4.0) or {}
 
     def ack(self, conversation: str, iid: str, shown: str = "context") -> dict:
-        return self._call("POST", f"/v1/agent/sessions/{conversation}/pending-steer/ack",
-                          {"iid": iid, "reader": hook_reader(), "shown": shown}, timeout=4.0) or {}
+        from imperal_sdk.steering import pending_steer_ack
+        ack_path, ack_body = pending_steer_ack(conversation, iid, hook_reader(), shown=shown)
+        return self._call("POST", ack_path, ack_body, timeout=4.0) or {}
 
     def final(self, body: dict, timeout: float = FINAL_WAIT_S) -> dict:
         return self._call("POST", "/v1/memory/frame/final", body, timeout=timeout) or {}

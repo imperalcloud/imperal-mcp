@@ -297,17 +297,16 @@ def run(client, *, conversation: str = "", shell_session: str = "", workspace: s
           flush=True)
 
     import socket
-    from .hooks import reader_query
+    from imperal_sdk.steering import pending_steer_ack, pending_steer_path
     reader = f"watch:{socket.gethostname()}:{os.getpid()}"[:80]
     base = f"/v1/agent/sessions/{conv}"
 
     async def fetch():
-        return await client._request("GET", f"{base}/pending-steer?{reader_query(reader)}", timeout=30)
+        return await client._request("GET", pending_steer_path(conv, reader=reader), timeout=30)
 
     async def ack(item: dict):
-        return await client._request("POST", f"{base}/pending-steer/ack",
-                                     json={"iid": str(item.get("iid")), "reader": reader, "shown": "context"},
-                                     timeout=10)
+        ack_path, ack_body = pending_steer_ack(conv, str(item.get("iid")), reader, shown="context")
+        return await client._request("POST", ack_path, json=ack_body, timeout=10)
 
     beat = {"at": 0.0, "ttl": LEASE_TTL_S, "every": HEARTBEAT_S}   # replaced by the gateway's expires_in_s
 
