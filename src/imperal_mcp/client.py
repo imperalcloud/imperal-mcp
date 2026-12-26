@@ -1,11 +1,34 @@
 from __future__ import annotations
 
+import os
 import re
+import time
 from typing import Any
 
 import httpx
 
 from .config import Config
+
+_SYNC_AUTH_BACKOFF_BASE_S = 60.0
+_SYNC_AUTH_BACKOFF_MAX_S = 3600.0
+
+
+def _creds_file_sig() -> tuple[int, int] | None:
+    """Return (mtime_ns, size) of Imperal credentials file to detect re-login."""
+    candidates = [
+        os.environ.get("IMPERAL_CREDENTIALS_PATH", ""),
+        os.path.expanduser("~/.config/imperal/credentials.json"),
+        os.path.expanduser("~/.imperal/credentials.json"),
+    ]
+    for p in candidates:
+        if not p:
+            continue
+        try:
+            st = os.stat(p)
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            continue
+    return None
 
 
 # Upload ceilings. The gateway's /v1/extensions/ location accepts a 40MB body
@@ -33,6 +56,9 @@ class ImperalClient:
         self._cfg = cfg
         self._imperal_id: str | None = None
         self._force_refresh = None
+        self._sync_auth_backoff_until: float = 0.0
+        self._sync_auth_fail_count: int = 0
+        self._sync_auth_creds_sig: tuple[int, int] | None = None
         if token_provider is not None:
             self._token_provider = token_provider
             self._force_refresh = getattr(token_provider, "force_refresh", None)
@@ -94,10 +120,33 @@ class ImperalClient:
                        timeout: float = 60) -> Any:
         from .pop import async_pop_request_hook, client_meta_headers
 
+        is_code_sync = path.startswith("/v1/memory/code/sync")
+        if is_code_sync and self._sync_auth_backoff_until > 0.0:
+            now_mono = time.monotonic()
+            if now_mono < self._sync_auth_backoff_until:
+                cur_sig = _creds_file_sig()
+                if cur_sig == self._sync_auth_creds_sig:
+                    raise ImperalError(
+                        f"{method} {path} -> 401: code sync paused after auth failure (re-login to resume)",
+                        status_code=401,
+                    )
+                # Credentials file changed on disk (re-login) -> reset backoff immediately
+                self._sync_auth_backoff_until = 0.0
+                self._sync_auth_fail_count = 0
+                self._sync_auth_creds_sig = None
+
         url = f"{self._cfg.api_url}{path}"
         ua = self._user_agent()
         base_headers = {"User-Agent": ua, **client_meta_headers(client_name=ua)}
-        auth_hdrs = await self._headers()
+        try:
+            auth_hdrs = await self._headers()
+        except ImperalAuthError:
+            if is_code_sync:
+                self._sync_auth_fail_count += 1
+                delay = min(_SYNC_AUTH_BACKOFF_MAX_S, _SYNC_AUTH_BACKOFF_BASE_S * (2 ** min(self._sync_auth_fail_count - 1, 6)))
+                self._sync_auth_backoff_until = time.monotonic() + delay
+                self._sync_auth_creds_sig = _creds_file_sig()
+            raise
         headers = {**base_headers, **auth_hdrs}
         async with httpx.AsyncClient(
             timeout=timeout,
@@ -107,10 +156,27 @@ class ImperalClient:
             resp = await cli.request(method, url, json=json, params=params, headers=headers)
             if resp.status_code == 401 and self._force_refresh is not None:
                 stale_tok = self._extract_bearer(auth_hdrs)
-                fresh_auth = await self._force_refresh_headers(stale_tok)
+                try:
+                    fresh_auth = await self._force_refresh_headers(stale_tok)
+                except ImperalAuthError:
+                    if is_code_sync:
+                        self._sync_auth_fail_count += 1
+                        delay = min(_SYNC_AUTH_BACKOFF_MAX_S, _SYNC_AUTH_BACKOFF_BASE_S * (2 ** min(self._sync_auth_fail_count - 1, 6)))
+                        self._sync_auth_backoff_until = time.monotonic() + delay
+                        self._sync_auth_creds_sig = _creds_file_sig()
+                    raise
                 if fresh_auth:
                     retry_headers = {**base_headers, **fresh_auth}
                     resp = await cli.request(method, url, json=json, params=params, headers=retry_headers)
+        if resp.status_code == 401 and is_code_sync:
+            self._sync_auth_fail_count += 1
+            delay = min(_SYNC_AUTH_BACKOFF_MAX_S, _SYNC_AUTH_BACKOFF_BASE_S * (2 ** min(self._sync_auth_fail_count - 1, 6)))
+            self._sync_auth_backoff_until = time.monotonic() + delay
+            self._sync_auth_creds_sig = _creds_file_sig()
+        elif resp.status_code < 400 and self._sync_auth_fail_count:
+            self._sync_auth_fail_count = 0
+            self._sync_auth_backoff_until = 0.0
+            self._sync_auth_creds_sig = None
         if resp.status_code >= 400:
             raise ImperalError(f"{method} {path} -> {resp.status_code}: {resp.text[:300]}", status_code=resp.status_code)
         return resp.json()

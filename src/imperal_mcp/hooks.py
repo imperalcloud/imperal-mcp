@@ -618,6 +618,146 @@ def last_answer(payload: dict) -> str:
     return ""
 
 
+def extract_transcript_usage(path: str) -> dict[str, int | float]:
+    """Read real token & tool-call usage from a Claude Code JSONL transcript (pure read, fail-soft).
+
+    Deduplicates streaming assistant chunks by ``message.id`` (keeping the max values per message)
+    so repeated JSONL lines for the same assistant message are never double-counted.
+    """
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        return {}
+    by_msg: dict[str, dict[str, int]] = {}
+    tool_use_ids: set[str] = set()
+    anon_tool_calls = 0
+    turns = 0
+    cost_usd = 0.0
+    for idx, ln in enumerate(lines):
+        if not ln or ln[0] != "{":
+            continue
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        rtype = rec.get("type")
+        if rtype == "user" and not rec.get("isMeta"):
+            msg = rec.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else None
+            # Count real user prompts (not tool_result-only messages)
+            if isinstance(content, str) and content.strip():
+                turns += 1
+            elif isinstance(content, list) and any(
+                isinstance(c, dict) and c.get("type") == "text" for c in content
+            ):
+                turns += 1
+        elif rtype == "assistant":
+            msg = rec.get("message")
+            if not isinstance(msg, dict):
+                continue
+            mid = str(msg.get("id") or rec.get("uuid") or f"line:{idx}")
+            u = msg.get("usage")
+            if isinstance(u, dict):
+                raw_in = int(u.get("input_tokens") or 0)
+                c_read = int(u.get("cache_read_input_tokens") or u.get("cache_read") or 0)
+                c_write = int(u.get("cache_creation_input_tokens") or u.get("cache_write") or 0)
+                out_tok = int(u.get("output_tokens") or 0)
+                prev = by_msg.get(mid)
+                if prev is None:
+                    by_msg[mid] = {
+                        "raw_in": raw_in,
+                        "cache_read": c_read,
+                        "cache_write": c_write,
+                        "output_tokens": out_tok,
+                    }
+                else:
+                    prev["raw_in"] = max(prev["raw_in"], raw_in)
+                    prev["cache_read"] = max(prev["cache_read"], c_read)
+                    prev["cache_write"] = max(prev["cache_write"], c_write)
+                    prev["output_tokens"] = max(prev["output_tokens"], out_tok)
+            content = msg.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        tid = str(block.get("id") or "")
+                        if tid:
+                            tool_use_ids.add(tid)
+                        else:
+                            anon_tool_calls += 1
+        if isinstance(rec.get("costUSD"), (int, float)):
+            cost_usd += float(rec["costUSD"])
+    if not by_msg and not tool_use_ids and not anon_tool_calls and not turns:
+        return {}
+    raw_in_sum = sum(v["raw_in"] for v in by_msg.values())
+    cache_read_sum = sum(v["cache_read"] for v in by_msg.values())
+    cache_write_sum = sum(v["cache_write"] for v in by_msg.values())
+    output_sum = sum(v["output_tokens"] for v in by_msg.values())
+    input_total = raw_in_sum + cache_read_sum + cache_write_sum
+    return {
+        "steps": len(by_msg),
+        "tool_calls": len(tool_use_ids) + anon_tool_calls,
+        "turns": turns,
+        "input_tokens": input_total,
+        "cache_read": cache_read_sum,
+        "cache_write": cache_write_sum,
+        "output_tokens": output_sum,
+        "tokens": input_total + output_sum,
+        "cost_usd": round(cost_usd, 6),
+    }
+
+
+def collect_session_usage(
+    spool: "Spool",
+    payload: dict,
+    *,
+    step: int = 0,
+    delta_tool_calls: int = 0,
+    delta_worked_ms: int = 0,
+    delta_turns: int = 0,
+) -> dict[str, Any]:
+    """Build and monotonically persist the universal Block 6 ``usage`` object for an MCP shell session."""
+    st = spool.state()
+    prev = st.get("usage") if isinstance(st.get("usage"), dict) else {}
+    acc_tool_calls = int(prev.get("tool_calls") or 0) + max(0, int(delta_tool_calls or 0))
+    acc_worked_ms = int(prev.get("worked_ms") or 0) + max(0, int(delta_worked_ms or 0))
+    acc_turns = max(int(prev.get("turns") or 0) + max(0, int(delta_turns or 0)), int(step or 0))
+    acc_steps = max(int(prev.get("steps") or 0), int(step or 0))
+
+    tr = extract_transcript_usage(str(payload.get("transcript_path") or ""))
+    steps = max(acc_steps, int(tr.get("steps") or 0))
+    tool_calls = max(acc_tool_calls, int(tr.get("tool_calls") or 0))
+    turns = max(acc_turns, int(tr.get("turns") or 0))
+    input_tokens = max(int(prev.get("input_tokens") or 0), int(tr.get("input_tokens") or 0))
+    cache_read = max(int(prev.get("cache_read") or 0), int(tr.get("cache_read") or 0))
+    cache_write = max(int(prev.get("cache_write") or 0), int(tr.get("cache_write") or 0))
+    output_tokens = max(int(prev.get("output_tokens") or 0), int(tr.get("output_tokens") or 0))
+    tokens = max(int(prev.get("tokens") or 0), int(tr.get("tokens") or 0), input_tokens + output_tokens)
+    cost_usd = round(max(float(prev.get("cost_usd") or 0.0), float(tr.get("cost_usd") or 0.0)), 6)
+
+    usage = {
+        "steps": steps,
+        "tool_calls": tool_calls,
+        "turns": turns,
+        "tokens": tokens,
+        "input_tokens": input_tokens,
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "output_tokens": output_tokens,
+        "credits": int(prev.get("credits") or 0),
+        "cost_usd": cost_usd,
+        "worked_ms": acc_worked_ms,
+        "byollm": True,
+        "source": "external",
+    }
+    spool.update(usage=usage)
+    return usage
+
+
 def code_tools_missing() -> str:
     """One line when this install has no code tools (the ``code`` extra: webbee) -- said at the session's start, never
     found out by a failing call (live 2026-10-25: an install lost the extra, task / orient / outline failed silently)."""
@@ -1473,6 +1613,9 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         items = _timed(spool, _call_ended(spool, payload, tool_items(_started_in(spool, payload))))
         spool.add_items(items)
         with contextlib.suppress(Exception):
+            dur_ms = int(round(sum(float(i.get("duration_s") or 0.0) for i in items) * 1000))
+            collect_session_usage(spool, payload, delta_tool_calls=len(items), delta_worked_ms=dur_ms)
+        with contextlib.suppress(Exception):
             sync_moved_hosts(spool, items)      # a code map follows a commit made over ssh; never stops the hook
         said = _inbox(payload, spool, gateway, every=conf(gateway, "inbox_every_s", INBOX_EVERY_S))
         notice = secret_notice(payload)
@@ -1518,6 +1661,7 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
         st = spool.state()
         step = int(st.get("step") or 0) + 1
         hook_chars = conf(gateway, "hook_frame_chars", HOOK_FRAME_CHARS)
+        cur_usage = collect_session_usage(spool, payload, step=step, delta_turns=1)
 
         def _frame(items, memory, cid):
             body = {"session_id": sess, "step": step, "goal": str(st.get("goal") or _clean(prompt))[:4000],
@@ -1530,6 +1674,7 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
                     # model call); the full frame is built in the background for the `frame` tool. An older gateway
                     # ignores the field and answers the full frame as before.
                     "tier": "p0",
+                    "usage": cur_usage,
                     # the outbox's id of this step, as a record carries it: a frame resent after a lost answer is
                     # accounted by the kernel once (kernel k136; before, a resent frame was accounted again)
                     "client_event_id": cid}
@@ -1537,14 +1682,14 @@ def _run(event: str, payload: dict, gateway) -> dict | None:
             if got.get("refused"):         # not charged: the step is still written (free) and keeps its number (I3)
                 # its memory was committed before the charge (kernel I4): the record writes the calls, never the memory
                 # twice (review: the request landed in the thread twice)
-                gateway.record({k: body[k] for k in ("session_id", "exchange", "repo_key", "session_repo")}
+                gateway.record({k: body[k] for k in ("session_id", "exchange", "repo_key", "session_repo", "usage")}
                                | {"step": step - 1, "memory": [], "client_event_id": f"{cid}.rec"})
             return got
         # what is older than one request goes first, as free records, in the order it happened (kernel k136)
         _flush(spool, lambda items, memory, cid: gateway.record({
             "session_id": sess, "step": step - 1, "client_event_id": cid, "goal": str(st.get("goal") or "")[:4000],
             "items": list(st.get("items") or [])[:50], "exchange": items, "memory": memory,
-            "repo_key": str(st.get("repo_key") or ""), "session_repo": repo}))
+            "repo_key": str(st.get("repo_key") or ""), "session_repo": repo, "usage": cur_usage}))
         ans = _send(spool, _frame) or {}
         if ans.get("refused"):
             return context_output(payload, str(ans.get("content") or "the frame was not charged"))
@@ -1592,13 +1737,14 @@ def _stop_checked(payload: dict, spool: "Spool", gateway, shell_session: str, be
         spool, _ss, sess = _session_of(payload, gateway)
         repo = pinned_repo(spool, os.path.realpath(str(payload.get("cwd") or os.getcwd())))
         st = spool.state()
+        final_usage = collect_session_usage(spool, payload, step=int(st.get("step") or 0))
         # the turn's record carries the plan as it stands: the kernel accounts it with the calls that prove it (a
         # status changed by task() since the frame, a blocked item's reason) -- before, only the next frame did
         def _record(items, memory, cid):
             return gateway.record({"session_id": sess, "step": int(st.get("step") or 0), "client_event_id": cid,
                                    "goal": str(st.get("goal") or "")[:4000], "items": list(st.get("items") or [])[:50],
                                    "exchange": items, "memory": memory, "repo_key": str(st.get("repo_key") or ""),
-                                   "session_repo": repo})
+                                   "session_repo": repo, "usage": final_usage})
         _flush(spool, _record)          # a long turn: every call of it, oldest first (kernel k136)
         merged = gateway_knows("final_records")
         if not merged:
@@ -1611,6 +1757,7 @@ def _stop_checked(payload: dict, spool: "Spool", gateway, shell_session: str, be
                 "deadline_s": round(max(1.0, wait - conf(gateway, "final_deadline_margin_s", FINAL_DEADLINE_MARGIN_S)), 1),
                 "repo_key": str(st.get("repo_key") or ""), "session_repo": repo,
                 "tools": list(mcp_tool_names()), "given": str(st.get("given") or "")[:GIVEN_CHARS],
+                "usage": final_usage,
                 **({"told": bounded_told(st.get("told"))} if st.get("told") else {})}
         # a gateway that records in the final (it answers a "recorded" field) gets the turn's calls in it -- one round
         # trip; until one says so, the calls were recorded above and the final carries an empty, id'd exchange that
