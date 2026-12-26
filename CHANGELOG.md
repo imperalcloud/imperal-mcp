@@ -7,6 +7,14 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.39 — 2026-12-26
+
+401 refresh circuit-breaker, universal usage extraction, and `imperal-sdk>=6.19.7` upgrade.
+
+- **401 refresh circuit-breaker.** Stops repeated unauthorized sync/polling loops after revoked/expired sessions fail refresh, backing off cleanly without triggering 401 storms.
+- **Universal usage extraction.** Extracts canonical `usage` metrics (`steps`, `tool_calls`, `turns`, `tokens`, `input_tokens`, `cache_read`, `cache_write`, `output_tokens`, `credits`, `cost_usd`, `worked_ms`, `byollm`, `source`) for MCP/Claude sessions.
+- **Latest SDK baseline.** Raised dependency pins to `imperal-sdk>=6.19.7` (with Coworking v2, Realtime Chat Sync v1, and Gateway OpenAPI 439-path contract alignment).
+
 ## 0.9.38 — 2026-12-22
 
 Single-flight 401 token refresh hardening (`stale_access_token`) and canonical User-Agent headers via `imperal-sdk>=6.19.2`.

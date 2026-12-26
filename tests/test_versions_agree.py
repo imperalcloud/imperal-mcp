@@ -49,7 +49,8 @@ def test_the_pins_carry_what_the_frame_needs():
     # 0.9.36: canonical zero-trust PoP/PQ, refresh refusal taxonomy, and steering contracts in 6.19.0+
     # 0.9.37: single-owner zero-trust TokenManager, auth-config discovery & client_meta_headers in 6.19.1+
     # 0.9.38: single-flight 401 refresh retry with stale_access_token & PoP/UA hardening in 6.19.2+
-    assert "imperal-sdk>=6.19.2" in text and "webbee>=0.7.18" in text and "imperal-sdk[universal-index]>=6.19.2" in text
+    # 0.9.39: 401 refresh circuit-breaker, universal usage extraction & Gateway OpenAPI sync in 6.19.7+
+    assert "imperal-sdk>=6.19.7" in text and "webbee>=0.7.18" in text and "imperal-sdk[universal-index]>=6.19.7" in text
 
 
 def _pyproject_description() -> str:
