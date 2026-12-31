@@ -138,8 +138,8 @@ jobs:
           import os, re
           v = os.environ["VERSION"]
           text = open("CHANGELOG.md").read()
-          m = re.search(rf"^## {re.escape(v)} — (.*?)$(.*?)(?=^## |\Z)", text, re.M | re.S)
-          title = f"{v} — {m.group(1).split(' — ', 1)[-1]}" if m else v
+          m = re.search(rf"^## {re.escape(v)} [—-] (.*?)$(.*?)(?=^## |\Z)", text, re.M | re.S)
+          title = f"{v} - {re.split(r' [—-] ', m.group(1), maxsplit=1)[-1]}" if m else v
           body = (m.group(2).strip() if m else "See CHANGELOG.md.") + \
                  f"\n\n**PyPI:** https://pypi.org/project/imperal-mcp/{v}/"
           open("release-title.txt", "w").write(title)

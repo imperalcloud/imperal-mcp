@@ -13,7 +13,7 @@
 [![Imperal MCP on mcprush](https://mcprush.com/badge/imperal-mcp/score.svg)](https://mcprush.com/to/imperal-mcp?ref=badge)
 [![imperalcloud/imperal-mcp MCP server](https://glama.ai/mcp/servers/imperalcloud/imperal-mcp/badges/score.svg)](https://glama.ai/mcp/servers/imperalcloud/imperal-mcp)
 [![PyPI](https://img.shields.io/pypi/v/imperal-mcp)](https://pypi.org/project/imperal-mcp/)
-[![Python](https://img.shields.io/badge/python-3.7%20%7C%203.8%20%7C%203.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-3776ab?logo=python&logoColor=white)](https://pypi.org/project/imperal-mcp/)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-3776ab?logo=python&logoColor=white)](https://pypi.org/project/imperal-mcp/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Protocol: ICNLI](https://img.shields.io/badge/ICNLI-CC%20BY--SA%204.0-ff6b00)](https://icnli.org)
 [![Protocol: MCP](https://img.shields.io/badge/MCP-Stdio%20Server-10a37f)](https://modelcontextprotocol.io)
@@ -140,7 +140,7 @@ MCP is how your agent talks to the exoskeleton. **ICNLI is how the exoskeleton t
 ## Quick start
 
 ```bash
-# 1. Install (Python 3.7 - 3.14; the code map included) -- quotes required in zsh
+# 1. Install (Python 3.10 - 3.14; the code map included) -- quotes required in zsh
 pipx install "imperal-mcp[code]"
 #    or:  uv tool install "imperal-mcp[code]"
 #    or:  pip install "imperal-mcp[code]"   only INSIDE a virtual environment: a bare `pip install` into the system
@@ -326,10 +326,9 @@ imperal-mcp watch            # Messages from your other agents, one line each, a
 
 See [PRIVACY.md](PRIVACY.md) for every data flow in detail.
 
-### Python 3.7 - 3.14
+### Python 3.10 - 3.14
 
-On Python 3.10+ `imperal-mcp` runs natively. On older system Pythons (3.7 - 3.9) a zero-dependency launcher provisions
-an isolated Python 3.12 runtime via `uv` on first launch - the full code map works even on legacy systems.
+`imperal-mcp` runs natively on Python 3.10 through 3.14, aligned with `imperal-sdk>=6.23.1` and the MCP Python SDK.
 
 ---
 

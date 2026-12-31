@@ -7,6 +7,15 @@ a live code map, undo for every change and a fact check of every name, file and 
 Needs the kernel and gateway of the same day (package 0.8.5: a new message is decided first, a run started in the
 background is proven by the read of its log, WORLD takes the code map's commit, and more).
 
+## 0.9.40 - 2027-01-01
+
+`imperal-sdk>=6.23.1` & `requires-python = ">=3.10"` alignment, 4-lane `X-Imperal-Lane` transport isolation, code-index diff-sync Step D, and automatic PoP/401 recovery.
+
+- **SDK & Python baseline (`imperal-sdk>=6.23.1`, Python 3.10+).** Raised `requires-python` to `>=3.10` and bumped `imperal-sdk` / `imperal-sdk[universal-index]` to `>=6.23.1` (bringing canonical `TransportLane`, `PaymentMethod` / `PaymentProviderInfo`, `imperal_sdk.view_spec`, and forward-compatible Gateway models).
+- **Canonical 4-lane transport headers (`X-Imperal-Lane`).** `ImperalClient` and `localproxy` now tag every Gateway request with lowercase `X-Imperal-Lane` (`control | interactive | data | background`) matching Master Spec v1.1 Section 3.2.
+- **Code-index diff-sync Step D.** When `POST /v1/memory/code/sync/plan` confirms `current: true` with nothing to upload or remove, `ImperalClient` skips the redundant empty `POST /v1/memory/code/sync/apply`, avoiding unnecessary vault work.
+- **PoP identity stat-validation & 401 auto-recovery.** `pop.load_or_create_identity` re-reads `pop.json` automatically on `(path, mtime_ns, size, ino)` changes; `auth._refresh`, `ImperalClient._request`, and `localproxy._Door` automatically reload PoP identity and retry once on `pop_device_mismatch` / `pop_key_mismatch` / `pop_expired` / `pop_nonce_reused`, refresh `X-Device-Id`, fail-fast cleanly on terminal device mismatch, and reset the code-sync 401 circuit-breaker on `pop.json` updates.
+
 ## 0.9.39 — 2026-12-26
 
 401 refresh circuit-breaker, universal usage extraction, and `imperal-sdk>=6.19.7` upgrade.

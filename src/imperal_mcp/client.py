@@ -11,6 +11,93 @@ from .config import Config
 
 _SYNC_AUTH_BACKOFF_BASE_S = 60.0
 _SYNC_AUTH_BACKOFF_MAX_S = 3600.0
+_SYNC_PLAN_CURRENT_TTL_S = 60.0
+
+LANE_HEADER = "X-Imperal-Lane"
+_VALID_LANES = ("control", "interactive", "data", "background")
+_LANE_INT_MAP = {0: "control", 1: "interactive", 2: "data", 3: "background"}
+
+
+def resolve_transport_lane(method: str, path: str, lane: Any = None) -> str:
+    """Resolve canonical lowercase ``X-Imperal-Lane`` header value (Master Spec v1.1 §3.2).
+
+    Uses ``imperal_sdk.TransportLane`` / ``normalize_transport_lane`` when available
+    (``imperal-sdk>=6.23.0``), falling back to the exact same canonical wire values
+    ``control | interactive | data | background``.
+    """
+    if lane is not None:
+        try:
+            from imperal_sdk._gateway import normalize_transport_lane
+            resolved = normalize_transport_lane(lane)
+            if resolved is not None:
+                return resolved.wire_name
+        except ImportError:
+            if isinstance(lane, bool):
+                raise ValueError(f"Invalid transport lane: {lane!r}")
+            if isinstance(lane, int) and lane in _LANE_INT_MAP:
+                return _LANE_INT_MAP[lane]
+            if isinstance(lane, str):
+                low = lane.strip().lower()
+                if low in _VALID_LANES:
+                    return low
+                if low.isdigit() and int(low) in _LANE_INT_MAP:
+                    return _LANE_INT_MAP[int(low)]
+            raise ValueError(f"Invalid transport lane: {lane!r}")
+
+    clean_path = (path or "").split("?", 1)[0]
+    if (
+        clean_path.startswith("/v1/auth/")
+        or clean_path == "/v1/client/config"
+        or clean_path.startswith("/v1/agent/sessions/")
+        or clean_path == "/v1/memory/frame/gate"
+    ):
+        return "control"
+    if clean_path.startswith("/v1/memory/code/sync"):
+        return "background"
+    if (
+        clean_path.startswith("/v1/memory/code/")
+        or clean_path.startswith("/v1/files/")
+        or clean_path == "/v1/extensions/file-reader/call"
+    ):
+        return "data"
+    if (
+        clean_path.startswith("/v1/memory/frame")
+        or clean_path.startswith("/v1/extensions/")
+        or clean_path.startswith("/v1/developer/")
+        or clean_path.startswith("/v1/marketplace/")
+    ):
+        return "interactive"
+    if clean_path.startswith("/v1/memory/"):
+        return "data"
+    return "interactive"
+
+
+def _sync_meta_key(meta: Any) -> tuple[str, str, str, str, str, str] | None:
+    """Stable repo/state fingerprint matching a code/sync/plan to its immediate code/sync/apply."""
+    if not isinstance(meta, dict):
+        return None
+    return (
+        str(meta.get("root") or ""),
+        str(meta.get("machine_label") or ""),
+        str(meta.get("git_remote") or ""),
+        str(meta.get("git_commit") or ""),
+        str(meta.get("git_branch") or ""),
+        str(meta.get("partial_reason") or ""),
+    )
+
+
+def _is_empty_sync_apply(payload: Any) -> bool:
+    """True when a /v1/memory/code/sync/apply body carries no file/blob/link mutations."""
+    if not isinstance(payload, dict):
+        return False
+    for key in ("files", "blobs", "removed", "configs", "chunks", "measured"):
+        if payload.get(key):
+            return False
+    meta = payload.get("meta")
+    if isinstance(meta, dict):
+        if meta.get("defer_links") or meta.get("relink") == "all":
+            return False
+    return True
 
 
 def _creds_file_sig() -> tuple[int, int] | None:
@@ -58,7 +145,8 @@ class ImperalClient:
         self._force_refresh = None
         self._sync_auth_backoff_until: float = 0.0
         self._sync_auth_fail_count: int = 0
-        self._sync_auth_creds_sig: tuple[int, int] | None = None
+        self._sync_auth_creds_sig: Any = None
+        self._sync_plan_current: dict[tuple[str, ...], tuple[float, str]] = {}
         if token_provider is not None:
             self._token_provider = token_provider
             self._force_refresh = getattr(token_provider, "force_refresh", None)
@@ -116,70 +204,139 @@ class ImperalClient:
 
         return auth._effective_client_name()
 
-    async def _request(self, method: str, path: str, *, json: Any = None, params: dict | None = None,
-                       timeout: float = 60) -> Any:
-        from .pop import async_pop_request_hook, client_meta_headers
+    def _auth_state_sig(self) -> tuple[tuple[int, int] | None, tuple[str, int, int, int] | None]:
+        from .pop import pop_state_sig
 
-        is_code_sync = path.startswith("/v1/memory/code/sync")
+        return (_creds_file_sig(), pop_state_sig())
+
+    def _record_sync_auth_failure(self) -> None:
+        self._sync_auth_fail_count += 1
+        delay = min(_SYNC_AUTH_BACKOFF_MAX_S, _SYNC_AUTH_BACKOFF_BASE_S * (2 ** min(self._sync_auth_fail_count - 1, 6)))
+        self._sync_auth_backoff_until = time.monotonic() + delay
+        self._sync_auth_creds_sig = self._auth_state_sig()
+
+    def _reset_sync_auth_backoff(self) -> None:
+        self._sync_auth_fail_count = 0
+        self._sync_auth_backoff_until = 0.0
+        self._sync_auth_creds_sig = None
+
+    async def _request(self, method: str, path: str, *, json: Any = None, params: dict | None = None,
+                       timeout: float = 60, lane: Any = None) -> Any:
+        from .auth import NotLoggedInError
+        from .pop import (
+            POP_MISMATCH_CODES,
+            POP_RETRYABLE_CODES,
+            async_pop_request_hook,
+            client_meta_headers,
+            extract_pop_error_code,
+            reload_identity,
+        )
+
+        clean_path = (path or "").split("?", 1)[0]
+        is_code_sync = clean_path.startswith("/v1/memory/code/sync")
+        is_sync_plan = method.upper() == "POST" and clean_path == "/v1/memory/code/sync/plan"
+        is_sync_apply = method.upper() == "POST" and clean_path == "/v1/memory/code/sync/apply"
+
+        # Step D (diff-sync-spec-v1): when sync/plan already confirmed the repo is current
+        # (current: true with nothing to upload/remove), skip the redundant empty sync/apply POST.
+        if is_sync_apply and _is_empty_sync_apply(json):
+            mkey = _sync_meta_key(json.get("meta") if isinstance(json, dict) else None)
+            if mkey is not None:
+                entry = self._sync_plan_current.pop(mkey, None)
+                if entry is not None and time.monotonic() < entry[0]:
+                    return {
+                        "repo_key": entry[1],
+                        "current": True,
+                        "skipped": True,
+                        "files": 0,
+                        "removed": 0,
+                    }
+
         if is_code_sync and self._sync_auth_backoff_until > 0.0:
             now_mono = time.monotonic()
             if now_mono < self._sync_auth_backoff_until:
-                cur_sig = _creds_file_sig()
+                cur_sig = self._auth_state_sig()
                 if cur_sig == self._sync_auth_creds_sig:
                     raise ImperalError(
                         f"{method} {path} -> 401: code sync paused after auth failure (re-login to resume)",
                         status_code=401,
                     )
-                # Credentials file changed on disk (re-login) -> reset backoff immediately
-                self._sync_auth_backoff_until = 0.0
-                self._sync_auth_fail_count = 0
-                self._sync_auth_creds_sig = None
+                # Credentials or PoP identity changed on disk -> reset backoff immediately
+                self._reset_sync_auth_backoff()
 
         url = f"{self._cfg.api_url}{path}"
         ua = self._user_agent()
-        base_headers = {"User-Agent": ua, **client_meta_headers(client_name=ua)}
+        resolved_lane = resolve_transport_lane(method, path, lane)
+
+        def _build_base_headers() -> dict[str, str]:
+            return {
+                "User-Agent": ua,
+                LANE_HEADER: resolved_lane,
+                **client_meta_headers(client_name=ua),
+            }
+
         try:
             auth_hdrs = await self._headers()
-        except ImperalAuthError:
+        except (ImperalAuthError, NotLoggedInError):
             if is_code_sync:
-                self._sync_auth_fail_count += 1
-                delay = min(_SYNC_AUTH_BACKOFF_MAX_S, _SYNC_AUTH_BACKOFF_BASE_S * (2 ** min(self._sync_auth_fail_count - 1, 6)))
-                self._sync_auth_backoff_until = time.monotonic() + delay
-                self._sync_auth_creds_sig = _creds_file_sig()
+                self._record_sync_auth_failure()
             raise
-        headers = {**base_headers, **auth_hdrs}
+        headers = {**_build_base_headers(), **auth_hdrs}
         async with httpx.AsyncClient(
             timeout=timeout,
             headers={"User-Agent": ua},
             event_hooks={"request": [async_pop_request_hook]},
         ) as cli:
             resp = await cli.request(method, url, json=json, params=params, headers=headers)
+            if resp.status_code == 401:
+                pop_code = extract_pop_error_code(resp.status_code, resp.content)
+                if pop_code in POP_RETRYABLE_CODES:
+                    # Clock skew / nonce collision: re-sign once with fresh ts & nonce
+                    retry_headers = {**_build_base_headers(), **auth_hdrs}
+                    resp = await cli.request(method, url, json=json, params=params, headers=retry_headers)
+                elif pop_code in POP_MISMATCH_CODES:
+                    # Reload pop.json from disk in case a sibling process rotated/restored it
+                    _, pop_changed = reload_identity()
+                    if pop_changed:
+                        retry_headers = {**_build_base_headers(), **auth_hdrs}
+                        resp = await cli.request(method, url, json=json, params=params, headers=retry_headers)
             if resp.status_code == 401 and self._force_refresh is not None:
                 stale_tok = self._extract_bearer(auth_hdrs)
                 try:
                     fresh_auth = await self._force_refresh_headers(stale_tok)
-                except ImperalAuthError:
+                except (ImperalAuthError, NotLoggedInError):
                     if is_code_sync:
-                        self._sync_auth_fail_count += 1
-                        delay = min(_SYNC_AUTH_BACKOFF_MAX_S, _SYNC_AUTH_BACKOFF_BASE_S * (2 ** min(self._sync_auth_fail_count - 1, 6)))
-                        self._sync_auth_backoff_until = time.monotonic() + delay
-                        self._sync_auth_creds_sig = _creds_file_sig()
+                        self._record_sync_auth_failure()
                     raise
                 if fresh_auth:
-                    retry_headers = {**base_headers, **fresh_auth}
+                    # Rebuild base headers so X-Device-Id reflects any reloaded PoP identity
+                    retry_headers = {**_build_base_headers(), **fresh_auth}
                     resp = await cli.request(method, url, json=json, params=params, headers=retry_headers)
         if resp.status_code == 401 and is_code_sync:
-            self._sync_auth_fail_count += 1
-            delay = min(_SYNC_AUTH_BACKOFF_MAX_S, _SYNC_AUTH_BACKOFF_BASE_S * (2 ** min(self._sync_auth_fail_count - 1, 6)))
-            self._sync_auth_backoff_until = time.monotonic() + delay
-            self._sync_auth_creds_sig = _creds_file_sig()
+            self._record_sync_auth_failure()
         elif resp.status_code < 400 and self._sync_auth_fail_count:
-            self._sync_auth_fail_count = 0
-            self._sync_auth_backoff_until = 0.0
-            self._sync_auth_creds_sig = None
+            self._reset_sync_auth_backoff()
         if resp.status_code >= 400:
             raise ImperalError(f"{method} {path} -> {resp.status_code}: {resp.text[:300]}", status_code=resp.status_code)
-        return resp.json()
+        data = resp.json()
+        if is_sync_plan and isinstance(data, dict):
+            mkey = _sync_meta_key(json.get("meta") if isinstance(json, dict) else None)
+            if mkey is not None:
+                is_current = (
+                    data.get("current") is True
+                    and not data.get("need")
+                    and not data.get("changed")
+                    and not data.get("missing")
+                    and not data.get("removed")
+                )
+                if is_current:
+                    self._sync_plan_current[mkey] = (
+                        time.monotonic() + _SYNC_PLAN_CURRENT_TTL_S,
+                        str(data.get("repo_key") or ""),
+                    )
+                else:
+                    self._sync_plan_current.pop(mkey, None)
+        return data
 
     async def whoami(self) -> str:
         if self._imperal_id is None:

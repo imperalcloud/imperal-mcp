@@ -136,20 +136,42 @@ def _effective_client_name() -> str:
 async def _refresh(api_url: str, refresh_token: str) -> dict:
     from . import pop
 
-    try:
-        return await refresh_token_pair(
-            api_url,
-            refresh_token,
-            surface=_effective_surface(),
-            client_name=_effective_client_name(),
-            pop_state_path=pop.pop_state_path(),
-        )
-    except TerminalAuthError as exc:
-        raise NotLoggedInError(
-            "session expired - " + SIGN_IN_HINT,
-            status_code=exc.status_code,
-            code=exc.code,
-        ) from exc
+    # Ensure SDK PoP cache matches current pop.json on disk before refresh
+    pop.load_or_create_identity()
+    kwargs = dict(
+        surface=_effective_surface(),
+        client_name=_effective_client_name(),
+        pop_state_path=pop.pop_state_path(),
+    )
+
+    for attempt in range(2):
+        try:
+            return await refresh_token_pair(api_url, refresh_token, **kwargs)
+        except TerminalAuthError as exc:
+            raise NotLoggedInError(
+                "session expired - " + SIGN_IN_HINT,
+                status_code=exc.status_code,
+                code=exc.code,
+            ) from exc
+        except TransientAuthError as exc:
+            code = (getattr(exc, "code", None) or "").strip().lower()
+            if exc.status_code == 401 and code in pop.POP_MISMATCH_CODES:
+                if attempt == 0:
+                    _, changed = pop.reload_identity()
+                    if changed:
+                        continue
+                # Refresh token is bound to a different device/key than our on-disk pop.json:
+                # raise NotLoggedInError (a TerminalAuthError) so TokenManager checks sibling
+                # credentials and marks this token refused instead of hanging in a 401 loop.
+                raise NotLoggedInError(
+                    f"session device mismatch ({code}) - " + SIGN_IN_HINT,
+                    status_code=401,
+                    code=code,
+                ) from exc
+            if exc.status_code == 401 and code in pop.POP_RETRYABLE_CODES and attempt == 0:
+                pop.load_or_create_identity()
+                continue
+            raise
 
 
 async def _dispatch_refresh(api_url: str, refresh_token: str) -> dict:

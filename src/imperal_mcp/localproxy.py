@@ -59,10 +59,33 @@ class _Door:
         if method not in _METHODS or not path.startswith("/v1/") or "://" in path or "\n" in path:
             return {"ok": False, "status": 400, "error": "the local door serves the user's gateway /v1/ paths only"}
         timeout = float(req.get("timeout") or 60)
+        from . import auth
+        from .client import LANE_HEADER, resolve_transport_lane
+        from .pop import (
+            POP_MISMATCH_CODES,
+            POP_RETRYABLE_CODES,
+            client_meta_headers,
+            extract_pop_error_code,
+            reload_identity,
+        )
+        ua = auth._effective_client_name()
         try:
-            headers = await self._client._headers()
+            lane_val = resolve_transport_lane(method, path, req.get("lane"))
+        except ValueError as exc:
+            return {"ok": False, "status": 400, "error": str(exc)}
+
+        def _build_base_headers() -> dict[str, str]:
+            return {
+                "User-Agent": ua,
+                LANE_HEADER: lane_val,
+                **client_meta_headers(client_name=ua),
+            }
+
+        try:
+            auth_headers = await self._client._headers()
         except Exception as exc:
             return {"ok": False, "status": 401, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        headers = {**_build_base_headers(), **(auth_headers or {})}
         http = await self._get_http()
         url = f"{self._client._cfg.api_url}{path}"
         try:
@@ -70,6 +93,24 @@ class _Door:
                                       params=req.get("params"), headers=headers, timeout=timeout)
         except Exception as exc:
             return {"ok": False, "status": None, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        if resp.status_code == 401:
+            pop_code = extract_pop_error_code(resp.status_code, resp.content)
+            if pop_code in POP_RETRYABLE_CODES:
+                retry_headers = {**_build_base_headers(), **(auth_headers or {})}
+                try:
+                    resp = await http.request(method, url, json=req.get("json"),
+                                              params=req.get("params"), headers=retry_headers, timeout=timeout)
+                except Exception as exc:
+                    return {"ok": False, "status": None, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+            elif pop_code in POP_MISMATCH_CODES:
+                _, pop_changed = reload_identity()
+                if pop_changed:
+                    retry_headers = {**_build_base_headers(), **(auth_headers or {})}
+                    try:
+                        resp = await http.request(method, url, json=req.get("json"),
+                                                  params=req.get("params"), headers=retry_headers, timeout=timeout)
+                    except Exception as exc:
+                        return {"ok": False, "status": None, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
         if resp.status_code == 401:
             force_fn = getattr(self._client, "_force_refresh_headers", None)
             if callable(force_fn):
@@ -83,9 +124,10 @@ class _Door:
                 except Exception as exc:
                     return {"ok": False, "status": 401, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
                 if fresh_headers:
+                    retry_headers = {**_build_base_headers(), **fresh_headers}
                     try:
                         resp = await http.request(method, url, json=req.get("json"),
-                                                  params=req.get("params"), headers=fresh_headers, timeout=timeout)
+                                                  params=req.get("params"), headers=retry_headers, timeout=timeout)
                     except Exception as exc:
                         return {"ok": False, "status": None, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
         if resp.status_code >= 400:
@@ -163,7 +205,8 @@ def start(client, pid: int | None = None) -> str:
 
 # ── the hook side ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def request(method: str, path: str, body: Any = None, timeout: float = 60.0, pids: list | None = None) -> Any:
+def request(method: str, path: str, body: Any = None, timeout: float = 60.0, pids: list | None = None,
+            lane: Any = None) -> Any:
     """The gateway's answer through the shell's running MCP server; ProxyUnavailable when none lends its connection
     (the caller then calls the gateway itself). A gateway error comes back as ImperalError with its status code."""
     from .client import ImperalError
@@ -172,8 +215,10 @@ def request(method: str, path: str, body: Any = None, timeout: float = 60.0, pid
     if pids is None:
         from .hooks import _shell_pids
         pids = _shell_pids()
-    line = json.dumps({"method": method, "path": path, "json": body, "timeout": timeout}, ensure_ascii=False,
-                      default=str).encode("utf-8") + b"\n"
+    req_obj: dict[str, Any] = {"method": method, "path": path, "json": body, "timeout": timeout}
+    if lane is not None:
+        req_obj["lane"] = lane
+    line = json.dumps(req_obj, ensure_ascii=False, default=str).encode("utf-8") + b"\n"
     for pid in pids:
         sock_path = socket_path(pid)
         if not os.path.exists(sock_path):
